@@ -1,6 +1,8 @@
 import csv
 import hashlib
+import html
 import io
+import json
 import math
 import os
 import re
@@ -8,6 +10,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -166,7 +169,23 @@ OPENAI_NOT_CHAT = re.compile(
     r"embed|tts|whisper|audio|realtime|image|dall-e|moderation|transcribe|search|instruct|codex|sora"
 )
 
+# Vocabulary cards: the less common English words of the chosen chapters.
+# spaCy tags each word and lemminflect gives its dictionary form; wordfreq's
+# Zipf score (log10 of uses per billion words: 7 for "the", 4 for
+# "journey", 2 for "obstinate") tells everyday words from rare ones.
+VOCAB_PROMPTS = "vocabulary"  # prompts/vocabulary/{system,cards}.md
+NLP_MODEL = "en_core_web_sm"
+NLP_PIECE_CHARS = 100_000  # spaCy works on pieces of this size, not a whole chapter
+VOCAB_ZIPF_MIN = 0.5  # below this: typos, broken words, sound effects
+VOCAB_ZIPF_MAX = 4.0  # default; above it, words most readers already know
+VOCAB_MIN_WORD_LEN = 3
+VOCAB_QUOTE_CHARS = (15, 200)  # length of a book sentence worth quoting on a card
+VOCAB_DEFAULT_COUNT = 50
+VOCAB_BATCH = 25  # words per model call; small local models lose track beyond this
+CARD_FIELDS = ("word", "definition", "translation", "formed_from", "sentence")
+
 splitter = RecursiveCharacterTextSplitter(chunk_size=CHUNK_SIZE, chunk_overlap=CHUNK_OVERLAP)
+nlp_splitter = RecursiveCharacterTextSplitter(chunk_size=NLP_PIECE_CHARS, chunk_overlap=0)
 PARSER = StrOutputParser()
 
 
@@ -790,6 +809,169 @@ def format_duration(seconds):
     return f"{minutes} min {secs} s" if minutes else f"{secs} s"
 
 
+def model_label(provider, model):
+    """The model as shown in documents and file names: "codex default", "claude opus"."""
+    return f"{cli_tool(provider)[0]} {model}" if provider in CLI_TOOLS else model
+
+
+# ---------- vocabulary cards ----------
+
+@st.cache_resource(show_spinner="Loading the English language model…")
+def load_nlp():
+    import lemminflect  # noqa: F401  (adds token._.lemma() to spaCy)
+    import spacy
+
+    # Only the tagger is needed (lemminflect works from its tags); the
+    # sentencizer stands in for the much slower parser.
+    nlp = spacy.load(NLP_MODEL, disable=["parser", "ner"])
+    nlp.add_pipe("sentencizer")
+    return nlp
+
+
+def nlp_text(text):
+    """Page text with words joined back where they were broken across lines:
+    at a soft hyphen in e-books ("smok\\xad\\ning"), at a hyphen in PDFs ("consid-\\nerable")."""
+    text = re.sub(r"\xad\n?", "", text)
+    return re.sub(r"(?<=[a-z])-[ \t]*\n\s*(?=[a-z])", "", text)
+
+
+@st.cache_data(show_spinner=False, max_entries=500)
+def count_words(text):
+    """Word statistics of one chapter: {lemma: [uses, uses as a proper noun,
+    Zipf score, first book sentence with it, the form used there]}.
+    Cached per chapter, so changing which chapters are ticked is instant."""
+    from wordfreq import zipf_frequency
+
+    nlp = load_nlp()
+    stop_words = nlp.Defaults.stop_words
+    stats = {}
+    shortest, longest = VOCAB_QUOTE_CHARS
+    for doc in nlp.pipe(nlp_splitter.split_text(nlp_text(text)), batch_size=4):
+        for sent in doc.sents:
+            quote = None
+            for token in sent:
+                if not token.is_alpha or len(token.text) < VOCAB_MIN_WORD_LEN:
+                    continue
+                lemma = (token._.lemma() or token.lemma_).lower()
+                if lemma in stop_words:
+                    continue
+                entry = stats.get(lemma)
+                if entry is None:
+                    entry = stats[lemma] = [0, 0, zipf_frequency(lemma, "en"), "", ""]
+                entry[0] += 1
+                if token.pos_ == "PROPN":
+                    entry[1] += 1
+                elif not entry[3]:
+                    if quote is None:
+                        quote = " ".join(sent.text.split())
+                    if shortest <= len(quote) <= longest:
+                        entry[3], entry[4] = quote, token.text
+    return stats
+
+
+def find_vocabulary(chapter_stats, zipf_max=VOCAB_ZIPF_MAX, min_count=1):
+    """Merge the chapters' statistics into the word list: words in the Zipf
+    range, used at least min_count times, and mostly not as a name (which
+    drops characters and places). Most used first, rarer first on ties."""
+    totals, proper, info = Counter(), Counter(), {}
+    for stats in chapter_stats:
+        for lemma, (uses, as_name, zipf, quote, form) in stats.items():
+            totals[lemma] += uses
+            proper[lemma] += as_name
+            if lemma not in info or (quote and not info[lemma][1]):
+                info[lemma] = (zipf, quote, form)
+    words = []
+    for lemma, uses in totals.items():
+        zipf, quote, form = info[lemma]
+        if (uses - proper[lemma] < min_count or proper[lemma] * 2 >= uses
+                or not VOCAB_ZIPF_MIN <= zipf <= zipf_max):
+            continue
+        words.append({"word": lemma, "count": uses - proper[lemma], "zipf": zipf,
+                      "quote": quote, "form": form or lemma})
+    words.sort(key=lambda w: (-w["count"], w["zipf"]))
+    return words
+
+
+def vocabulary_chain(llm, language):
+    prompt = ChatPromptTemplate.from_messages([
+        ("system", load_prompt(VOCAB_PROMPTS, "system.md")),
+        ("human", load_prompt(VOCAB_PROMPTS, "cards.md")),
+    ]).partial(language=language_name(language))
+    return prompt | llm | PARSER
+
+
+def parse_word_cards(text):
+    """{word: fields} from the model's JSON answer. Tolerates text or a code
+    fence around the array, and if the array is broken, keeps every object
+    that still parses on its own."""
+    text = clean_output(text)
+    start, end = text.find("["), text.rfind("]")
+    try:
+        items = json.loads(text[start:end + 1]) if 0 <= start < end else None
+    except json.JSONDecodeError:
+        items = None
+    if not isinstance(items, list):
+        items = []
+        for match in re.finditer(r"\{[^{}]*\}", text):
+            try:
+                items.append(json.loads(match.group()))
+            except json.JSONDecodeError:
+                pass
+    cards = {}
+    for item in items:
+        if isinstance(item, dict):
+            fields = {k: " ".join(str(item.get(k) or "").split()) for k in CARD_FIELDS}
+            if fields["word"] and fields["definition"]:
+                cards[fields["word"].lower()] = fields
+    return cards
+
+
+def write_word_cards(words, book_title, language, llm):
+    """One model call for a batch of words; returns {word: fields} for the
+    words the answer covers."""
+    lines = "\n".join(
+        f"{i}. {w['word']}" + (f' — "{w["quote"]}"' if w["quote"] else "")
+        for i, w in enumerate(words, start=1)
+    )
+    response = vocabulary_chain(llm, language).invoke({"title": book_title, "count": len(words), "words": lines})
+    return parse_word_cards(response)
+
+
+def word_card_back(card, language):
+    """The back of a vocabulary card as Anki HTML, in BookWords' layout."""
+    importance = min(10, max(1, round(card["zipf"] * 1.5)))
+    translation = "Synonyms (EN)" if language == "en" else f"Translation ({language.upper()})"
+    quote = html.escape(card["quote"], quote=False)
+    if quote:  # the word in bold where the book uses it
+        quote = re.sub(rf"\b{re.escape(card['form'])}\b", lambda m: f"<b>{m.group()}</b>", quote, count=1)
+    rows = [
+        ("Definition (EN)", html.escape(card["definition"], quote=False)),
+        ("Importance (1–10)", str(importance)),
+        (translation, html.escape(card["translation"], quote=False)),
+        ("Formed from", html.escape(card["formed_from"], quote=False)),
+        ("Simple sentence", html.escape(card["sentence"], quote=False)),
+        ("In the book", f"<i>{quote}</i>" if quote else ""),
+    ]
+    return "<br>".join(f"<b>{label}:</b> {value}" for label, value in rows if value)
+
+
+def build_words_csv(vocab):
+    """One card per word as "front";"back": the word and its entry."""
+    buffer = io.StringIO()
+    writer = csv.writer(buffer, delimiter=";", quoting=csv.QUOTE_ALL, lineterminator="\n")
+    for card in vocab["cards"]:
+        writer.writerow([card["word"], word_card_back(card, vocab["language"])])
+    return buffer.getvalue()
+
+
+def save_vocabulary(vocab):
+    """Write the cards made so far to results/, like save_run. Returns the path."""
+    RESULTS_DIR.mkdir(exist_ok=True)
+    target = RESULTS_DIR / safe_filename(f"{vocab['book_title']} words ({vocab['model']}, {vocab['started']})", ".csv")
+    target.write_text(build_words_csv(vocab), encoding="utf-8", newline="")
+    return target
+
+
 # ---------- UI ----------
 
 def sidebar_settings():
@@ -970,7 +1152,7 @@ def cloud_model_settings(provider):
 def chapter_picker(chapters, file_id, whole_limit):
     rows = [
         {
-            "Summarize": len(c.text.strip()) >= MIN_CHAPTER_CHARS,
+            "Include": len(c.text.strip()) >= MIN_CHAPTER_CHARS,
             "Chapter": c.title,
             "Pages": c.pages,
             "Tokens (est.)": estimate_tokens(c.text),
@@ -986,12 +1168,12 @@ def chapter_picker(chapters, file_id, whole_limit):
         height=min(38 * (len(rows) + 1) + 2, 420),
         disabled=["Chapter", "Pages", "Tokens (est.)", "Parts"],
         column_config={
-            "Summarize": st.column_config.CheckboxColumn(width="small"),
+            "Include": st.column_config.CheckboxColumn(width="small"),
             "Chapter": st.column_config.TextColumn(width="large"),
             "Tokens (est.)": st.column_config.NumberColumn(format="localized"),
         },
     )
-    return [c for c, row in zip(chapters, edited) if row["Summarize"]]
+    return [c for c, row in zip(chapters, edited) if row["Include"]]
 
 
 def run_summaries(selected, book_title, genre, language, provider, model, api_key, think, file_id):
@@ -1002,8 +1184,7 @@ def run_summaries(selected, book_title, genre, language, provider, model, api_ke
         "genre": genre,
         "language": language,
         "provider": provider,
-        # shown in the document and the file name: "codex default", "claude opus"
-        "model": f"{cli_tool(provider)[0]} {model}" if provider in CLI_TOOLS else model,
+        "model": model_label(provider, model),
         "date": now.date().isoformat(),
         "started": now.strftime("%Y-%m-%d %H%M"),
         "chapters": [],
@@ -1123,12 +1304,274 @@ def show_results(run):
             st.markdown(c["summary"])
 
 
+def summary_section(selected, chapters, book_title, whole_limit, settings, file_id):
+    genre, language, provider, model, api_key, think = settings
+    total_tokens = sum(estimate_tokens(c.text) for c in selected)
+    calls = sum(len(prepare_chapter_chunks(c.text, whole_limit)) + 1 for c in selected)
+    if provider == LOCAL:
+        num_ctx = context_size(selected, model) if model else NUM_CTX
+        where = f"{num_ctx:,}-token context"
+    elif provider in CLI_TOOLS:
+        where = f"sent to {PROVIDERS[provider][1]}, on your subscription"
+    else:
+        where = f"sent to {PROVIDERS[provider][1]}, billed to your key"
+    left, right = st.columns([2, 1], vertical_alignment="center")
+    left.caption(
+        f"{len(selected)} of {len(chapters)} chapters selected · "
+        f"about {total_tokens:,} tokens · {calls} model calls · {where}"
+    )
+    label = "Summarize 1 chapter" if len(selected) == 1 else f"Summarize {len(selected)} chapters"
+    start = right.button(
+        label,
+        type="primary",
+        icon=":material/auto_stories:",
+        disabled=not selected or model is None,
+        width="stretch",
+    )
+
+    if start:
+        run_summaries(selected, book_title, genre, language, provider, model, api_key, think, file_id)
+
+    run = st.session_state.get("run")
+    if run and run["file_id"] == file_id:
+        show_results(run)
+
+
+def chapter_words(selected, zipf_max, min_count):
+    """The vocabulary of the ticked chapters, reading the ones not seen before."""
+    progress = st.empty()
+    stats = []
+    for number, chapter in enumerate(selected, start=1):
+        progress.progress(
+            (number - 1) / len(selected),
+            text=f"Finding words · chapter {number} of {len(selected)} · {chapter.title}",
+        )
+        stats.append(count_words(chapter.text))
+    progress.empty()
+    return find_vocabulary(stats, zipf_max, min_count)
+
+
+def vocabulary_section(selected, book_title, settings, file_id):
+    _, summary_language, provider, model, api_key, think = settings
+    st.caption(
+        "Finds the less common English words in the ticked chapters and makes an Anki card for "
+        "each: a definition, a translation, and the sentence where the book uses it. "
+        "Made for English-language books. The word list is found on this computer; "
+        "the cards are written by the model chosen in the sidebar."
+    )
+    rare, seen, target = st.columns(3)
+    zipf_max = rare.slider(
+        "Skip words more common than",
+        min_value=2.0, max_value=5.5, value=VOCAB_ZIPF_MAX, step=0.25,
+        help="Word frequency on the Zipf scale: about 5 for everyday words (*water, think*), 4 for "
+        "familiar ones (*journey*), 3 for less common ones (*obstinate*), 2 and below for rare "
+        "ones. Lower it to keep only rarer words.",
+    )
+    min_count = seen.number_input(
+        "Used in the book at least", min_value=1, max_value=100, value=1,
+        help="How many times a word must appear in the ticked chapters.",
+    )
+    codes = list(LANGUAGES)
+    language = target.selectbox(
+        "Translate into",
+        codes,
+        index=codes.index(summary_language if summary_language != DEFAULT_LANGUAGE else "ru"),
+        format_func=lambda code: "English (synonyms)" if code == "en" else LANGUAGES[code][0],
+        help="Each card gets the word's translation into this language; with English, "
+        "simple synonyms instead.",
+    )
+
+    if not selected:
+        st.info("Tick at least one chapter above.")
+    else:
+        vocabulary_picker(chapter_words(selected, zipf_max, min_count), selected, book_title,
+                          (zipf_max, min_count, language), settings, file_id)
+
+    vocab = st.session_state.get("vocab_run")
+    if vocab and vocab["file_id"] == file_id:
+        show_vocabulary(vocab)
+
+
+def vocabulary_picker(words, selected, book_title, options, settings, file_id):
+    _, _, provider, model, api_key, think = settings
+    zipf_max, min_count, language = options
+    if not words:
+        st.warning(
+            "No uncommon English words in these chapters. Try raising “Skip words more common "
+            "than”. Books in other languages have no words to list."
+        )
+        return
+    count_col, all_col = st.columns([3, 1], vertical_alignment="bottom")
+    every = all_col.toggle(
+        "All words",
+        key="vocab-all-words",
+        help="Tick every word found, however many there are. With a hosted model, a long list "
+        "can use up a subscription's allowance or cost a fair amount on an API key.",
+    )
+    if every:
+        how_many = len(words)
+        count_col.markdown(f"Cards to make: **all {len(words):,}**")
+    else:
+        how_many = count_col.number_input(
+            "Cards to make",
+            min_value=1, max_value=len(words), value=min(VOCAB_DEFAULT_COUNT, len(words)),
+            help="Ticks this many words from the top of the list, the ones the book uses most. "
+            "Tick or untick words by hand afterwards.",
+        )
+    # A new key when the list or the count changes, so the ticks start over.
+    list_id = hashlib.sha1(
+        repr((tuple(c.title for c in selected), zipf_max, min_count, how_many)).encode()
+    ).hexdigest()[:12]
+    edited = st.data_editor(
+        [
+            {"Card": i < how_many, "Word": w["word"], "In book": w["count"],
+             "Zipf": round(w["zipf"], 1), "Sentence in the book": w["quote"]}
+            for i, w in enumerate(words)
+        ],
+        key=f"words-{file_id}-{list_id}",
+        hide_index=True,
+        width="stretch",
+        height=420,
+        disabled=["Word", "In book", "Zipf", "Sentence in the book"],
+        column_config={
+            "Card": st.column_config.CheckboxColumn(width="small"),
+            "In book": st.column_config.NumberColumn(width="small", help="Times the book uses the word"),
+            "Zipf": st.column_config.NumberColumn(
+                width="small", format="%.1f", help="How common the word is in English: lower is rarer"
+            ),
+            "Sentence in the book": st.column_config.TextColumn(width="large"),
+        },
+    )
+    chosen = [w for w, row in zip(words, edited) if row["Card"]]
+
+    calls = math.ceil(len(chosen) / VOCAB_BATCH)
+    if provider == LOCAL:
+        where = "on this computer"
+    elif provider in CLI_TOOLS:
+        where = f"sent to {PROVIDERS[provider][1]}, on your subscription"
+    else:
+        where = f"sent to {PROVIDERS[provider][1]}, billed to your key"
+    left, right = st.columns([2, 1], vertical_alignment="center")
+    left.caption(f"{len(words):,} words found · {len(chosen)} ticked · {calls} model calls · {where}")
+    start = right.button(
+        "Make 1 card" if len(chosen) == 1 else f"Make {len(chosen):,} cards",
+        type="primary",
+        icon=":material/style:",
+        disabled=not chosen or model is None,
+        width="stretch",
+    )
+    if start:
+        run_vocabulary(chosen, book_title, language, provider, model, api_key, think, file_id)
+
+
+def run_vocabulary(words, book_title, language, provider, model, api_key, think, file_id):
+    vocab = {
+        "file_id": file_id,
+        "book_title": book_title,
+        "language": language,
+        "model": model_label(provider, model),
+        "started": datetime.now().strftime("%Y-%m-%d %H%M"),
+        "cards": [],
+        "missing": [],
+        "seconds": 0.0,
+        "error": None,
+        "saved_to": None,
+    }
+    # Stored up front and filled in place, like a summary run.
+    st.session_state["vocab_run"] = vocab
+
+    batches = [words[i:i + VOCAB_BATCH] for i in range(0, len(words), VOCAB_BATCH)]
+    progress = st.progress(0.0, text="Starting…")
+    st.caption("Use **Stop** in the top-right corner to cancel. Finished cards are kept.")
+    started = perf_counter()
+    try:
+        num_ctx = min(NUM_CTX, context_cap(model)) if provider == LOCAL else None
+        llm = make_llm(provider, model, api_key, think, num_ctx)
+    except Exception as exc:
+        vocab["error"] = f"Couldn't set up the model: {redact(str(exc), api_key)}"
+        st.rerun()
+
+    for number, batch in enumerate(batches, start=1):
+        progress.progress(
+            (number - 1) / len(batches),
+            text=f"Batch {number} of {len(batches)} · {batch[0]['word']} … {batch[-1]['word']}",
+        )
+        try:
+            written = write_word_cards(batch, book_title, language, llm)
+            left_out = [w for w in batch if w["word"] not in written]
+            if left_out:  # one more try for the words the answer skipped
+                written |= write_word_cards(left_out, book_title, language, llm)
+        except Exception as exc:
+            vocab["error"] = f"Stopped at batch {number} (“{batch[0]['word']}”): {redact(str(exc), api_key)}"
+            break
+        for w in batch:
+            fields = written.get(w["word"])
+            if fields:
+                vocab["cards"].append({**w, **{k: fields[k] for k in CARD_FIELDS if k != "word"}})
+            else:
+                vocab["missing"].append(w["word"])
+        vocab["seconds"] = perf_counter() - started
+        try:
+            vocab["saved_to"] = str(save_vocabulary(vocab))
+        except OSError:
+            pass  # the download button still works
+
+    vocab["seconds"] = perf_counter() - started
+    st.rerun()
+
+
+def show_vocabulary(vocab):
+    cards = vocab["cards"]
+    st.divider()
+    st.subheader("Vocabulary cards")
+    if vocab["error"]:
+        st.error(vocab["error"])
+    if vocab["missing"]:
+        st.warning(f"The model gave no usable entry for: {', '.join(vocab['missing'])}.")
+    if not cards:
+        return
+
+    with st.container(border=True):
+        info, action = st.columns([3, 1], vertical_alignment="center")
+        target = "English synonyms" if vocab["language"] == "en" else LANGUAGES[vocab["language"]][0]
+        info.markdown(
+            f"**{vocab['book_title']}**  \n"
+            f"{len(cards)} card{'' if len(cards) == 1 else 's'} · {target} · "
+            f"`{vocab['model']}` · {format_duration(vocab['seconds'])}"
+        )
+        action.download_button(
+            "Anki cards .csv",
+            data=build_words_csv(vocab),
+            file_name=safe_filename(f"{vocab['book_title']} words", ".csv"),
+            mime="text/csv",
+            type="primary",
+            icon=":material/download:",
+            on_click="ignore",
+            width="stretch",
+            help="One flashcard per word: the word on the front, its entry on the back. In Anki "
+            "use File → Import, with “Allow HTML in fields” switched on.",
+        )
+        if vocab.get("saved_to"):
+            st.caption(f"Also saved as `{vocab['saved_to']}`.")
+
+    st.dataframe(
+        [
+            {"Word": c["word"], "Translation": c["translation"], "Definition": c["definition"],
+             "Formed from": c["formed_from"]}
+            for c in cards
+        ],
+        hide_index=True,
+        width="stretch",
+    )
+
+
 def main():
     st.set_page_config(page_title="Book Summarizer", page_icon="📚", layout="centered")
     st.title("Book Summarizer")
     st.caption("Chapter-by-chapter summaries of a book, written by a local Ollama model or a hosted one.")
 
-    genre, language, provider, model, api_key, think = sidebar_settings()
+    settings = sidebar_settings()
+    provider, model = settings[2], settings[3]
 
     pdf = st.file_uploader("Upload a book (PDF, EPUB, MOBI, or FB2)", type=list(BOOK_FORMATS))
     if pdf is None:
@@ -1163,35 +1606,18 @@ def main():
     whole_limit = whole_chapter_limit(model, provider) if model else WHOLE_CHAPTER_TOKEN_LIMIT
     selected = chapter_picker(chapters, file_id, whole_limit)
 
-    total_tokens = sum(estimate_tokens(c.text) for c in selected)
-    calls = sum(len(prepare_chapter_chunks(c.text, whole_limit)) + 1 for c in selected)
-    if provider == LOCAL:
-        num_ctx = context_size(selected, model) if model else NUM_CTX
-        where = f"{num_ctx:,}-token context"
-    elif provider in CLI_TOOLS:
-        where = f"sent to {PROVIDERS[provider][1]}, on your subscription"
-    else:
-        where = f"sent to {PROVIDERS[provider][1]}, billed to your key"
-    left, right = st.columns([2, 1], vertical_alignment="center")
-    left.caption(
-        f"{len(selected)} of {len(chapters)} chapters selected · "
-        f"about {total_tokens:,} tokens · {calls} model calls · {where}"
+    # Only the open tab is built: the vocabulary tab reads the whole text
+    # of the ticked chapters, which is not worth doing unless asked for.
+    summaries, vocabulary = st.tabs(
+        [":material/auto_stories: Summaries", ":material/style: Vocabulary cards"],
+        key="mode", on_change="rerun",
     )
-    label = "Summarize 1 chapter" if len(selected) == 1 else f"Summarize {len(selected)} chapters"
-    start = right.button(
-        label,
-        type="primary",
-        icon=":material/auto_stories:",
-        disabled=not selected or model is None,
-        width="stretch",
-    )
-
-    if start:
-        run_summaries(selected, book_title, genre, language, provider, model, api_key, think, file_id)
-
-    run = st.session_state.get("run")
-    if run and run["file_id"] == file_id:
-        show_results(run)
+    if summaries.open:
+        with summaries:
+            summary_section(selected, chapters, book_title, whole_limit, settings, file_id)
+    if vocabulary.open:
+        with vocabulary:
+            vocabulary_section(selected, book_title, settings, file_id)
 
 
 if __name__ == "__main__":

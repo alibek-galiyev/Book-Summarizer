@@ -1,6 +1,6 @@
 # Book Summarizer
 
-Turn a whole book into clear, structured chapter-by-chapter summaries, then download them as one Markdown document or as Anki flashcards.
+Turn a whole book into clear, structured chapter-by-chapter summaries, then download them as one Markdown document or as Anki flashcards. For English books, it can also pull out the less common words and turn them into vocabulary flashcards.
 
 You upload a PDF, EPUB, MOBI, or FB2 file, tick the chapters you care about, choose a language and an AI model, and press one button. The app finds the chapters from the book's table of contents, sends each one to the model, and gives every chapter the same seven-part structure, tailored to the kind of book you are reading.
 
@@ -49,6 +49,20 @@ It runs in your browser, on your own computer. You choose where the AI runs:
 - `<book title>.csv`: Anki flashcards, one per chapter (chapter title on the front, its summary on the back). In Anki choose **File → Import**, pick the file, and switch on **Allow HTML in fields**. Math formulas render through Anki's built-in MathJax.
 
 Both files are also saved automatically to the `results/` folder after every chapter, so a long run that is interrupted still leaves its finished chapters behind.
+
+**Vocabulary flashcards** (English books). The **Vocabulary cards** tab lists the less common words of the ticked chapters, most used first, and makes an Anki card for each word you tick:
+
+```
+[Front]  stereotype
+[Back]   Definition (EN): a fixed idea about a group of people
+         Importance (1–10): 5
+         Translation (RU): стереотип
+         Formed from: Base form
+         Simple sentence: The stereotype about scientists being shy is not always true.
+         In the book: One reason women are penalized for talking about emotions is because it plays into **stereotypes**.
+```
+
+The translation can be Russian or Kazakh, or English synonyms. Saved as `<title> words (<model>, <date and time>).csv`, imported the same way as the chapter cards.
 
 ---
 
@@ -174,9 +188,10 @@ The model list then shows that service's models. Remove `OPENAI_BASE_URL` to use
    - For some Ollama models, **Let the model think first** trades speed for more careful summaries.
 2. **Upload a book.** PDF, EPUB, MOBI, or FB2, up to 200 MB.
 3. **Check the title.** It is taken from the book's metadata and used as the document heading and file name. Edit it if needed.
-4. **Pick chapters.** A table lists every chapter with its pages, its estimated size in tokens, and how many parts it will be read in. Untick what you don't need, such as the preface, index, or acknowledgements. Chapters with almost no text (headings, or pages that are scanned images) are unticked for you.
-5. **Press Summarize.** A progress bar shows which chapter and step is running. Each finished chapter appears below it right away. **Stop** (top-right corner of the page) cancels the run but keeps every chapter finished so far.
+4. **Pick chapters.** A table lists every chapter with its pages, its estimated size in tokens, and how many parts it will be read in. Untick (in the **Include** column) what you don't need, such as the preface, index, or acknowledgements. Chapters with almost no text (headings, or pages that are scanned images) are unticked for you.
+5. **Press Summarize** in the **Summaries** tab. A progress bar shows which chapter and step is running. Each finished chapter appears below it right away. **Stop** (top-right corner of the page) cancels the run but keeps every chapter finished so far.
 6. **Download.** Use **Download .md** and **Anki cards .csv**, or find the same files in `results/`, named `<title> (<model>, <date and time>).md`.
+7. **Vocabulary cards (optional).** Open the **Vocabulary cards** tab. The first time, it reads the ticked chapters for about half a minute; after that, changing the ticks is instant. Adjust **Skip words more common than** (lower keeps only rarer words) and **Used in the book at least**, pick the translation language, set **Cards to make** (it ticks that many words from the top of the list) or switch on **All words** to make a card for every word found, tick or untick words by hand, and press **Make … cards**. Words go to the model 25 at a time.
 
 ---
 
@@ -199,6 +214,8 @@ The model list then shows that service's models. Remove `OPENAI_BASE_URL` to use
 5. **Write the summary (reduce).** All notes for the chapter go to the model with the genre's `chapter.md` prompt, which produces the seven-section summary. This step runs even for a one-part chapter, so every summary has the same shape.
 6. **Assemble.** Summaries are combined into one Markdown document, and converted to HTML for the Anki cards.
 
+**Vocabulary cards** work differently. [spaCy](https://spacy.io) tags every word of the ticked chapters on your computer, [LemmInflect](https://github.com/bjascob/LemmInflect) turns each into its dictionary form (*hobbled* → *hobble*), and [wordfreq](https://github.com/rspeer/wordfreq)'s Zipf score (how often a word appears in English, from about 7 for *the* down to 1 for very rare words) drops the everyday ones. Words used mostly as names (characters, places) are dropped too. Only the words you tick, each with one sentence from the book, are sent to the model, with `prompts/vocabulary/`; it answers in JSON, and the app builds the card HTML itself.
+
 All model calls go through [LangChain](https://python.langchain.com) chains (`prompt | model | parser`), so the same pipeline works with Ollama, the APIs, and the command-line tools. The interface is built with [Streamlit](https://streamlit.io).
 
 ---
@@ -215,7 +232,8 @@ All model calls go through [LangChain](https://python.langchain.com) chains (`pr
 │   │   └── chapter.md     #   "write the final summary from these notes"
 │   ├── fiction/
 │   ├── math/
-│   └── cs/
+│   ├── cs/
+│   └── vocabulary/        # vocabulary cards: system.md and cards.md
 ├── .streamlit/config.toml # theme; keeps the app on localhost
 ├── .env.example           # template for API keys (copy to .env)
 ├── pyproject.toml         # dependencies, managed by uv
@@ -243,6 +261,8 @@ Literal curly braces, as in LaTeX or code, must be doubled: `{{` and `}}`.
 
 **Add a genre.** Create a new folder in `prompts/` with the three files. It appears in the genre dropdown automatically. To give it a nicer label and a hint, add it to `GENRES` in `app.py`.
 
+**Change the vocabulary cards.** Edit `prompts/vocabulary/system.md` and `cards.md` (placeholders `{title}`, `{count}`, `{words}`, `{language}`). The card layout is built by `word_card_back` in `app.py`; the defaults for the word filter are the `VOCAB_` settings at the top of it.
+
 **Add a summary language.** Add one entry to `LANGUAGES` in `app.py`: a code, the name shown in the dropdown, the language's English name, the word for "Contents", and a translation of "Key Takeaways".
 
 ---
@@ -266,7 +286,7 @@ Literal curly braces, as in LaTeX or code, must be doubled: `{{` and `}}`.
 ## Security and privacy
 
 - **Your API keys stay with you.** Keys pasted in the sidebar live only in that browser session's memory. Keys in `.env` are read from that file. Neither is written to disk by the app, put in the saved summaries, logged, or placed in a cache shared between sessions, and keys are removed from any error message shown.
-- **Your book goes only where you send it.** With Ollama nothing leaves your computer. With the other options, the selected chapters are sent to that provider and handled under its privacy terms.
+- **Your book goes only where you send it.** With Ollama nothing leaves your computer. With the other options, the selected chapters are sent to that provider and handled under its privacy terms. Vocabulary cards send less: only the ticked words and one book sentence for each; the word list itself is always found on your computer.
 - **The app is reachable only from your computer.** `.streamlit/config.toml` binds it to `localhost`, so other devices on your network cannot open it and use your keys or subscription.
 - **Nothing private is committed.** `.gitignore` excludes `.env`, `results/`, book files (`*.pdf`, `*.epub`, `*.mobi`, `*.fb2`), and the virtual environment.
 
