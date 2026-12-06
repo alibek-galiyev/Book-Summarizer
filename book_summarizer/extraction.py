@@ -7,9 +7,18 @@ import pymupdf
 import streamlit as st
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 
-from .config import CHUNK_OVERLAP, CHUNK_SIZE, FALLBACK_SECTION_PAGES, WHOLE_CHAPTER_TOKEN_LIMIT
+from .config import (
+    CHARS_PER_TOKEN,
+    CHUNK_OVERLAP,
+    CHUNK_SIZE,
+    FALLBACK_SECTION_PAGES,
+    KAZAKH_SHARE,
+    WHOLE_CHAPTER_TOKEN_LIMIT,
+)
 
 splitter = RecursiveCharacterTextSplitter(chunk_size=CHUNK_SIZE, chunk_overlap=CHUNK_OVERLAP)
+CYRILLIC = re.compile("[\u0400-\u04ff]+")
+KAZAKH_LETTERS = re.compile("[әғқңөұүһіӘҒҚҢӨҰҮҺІ]+")
 
 
 @dataclass(frozen=True)
@@ -110,10 +119,28 @@ def get_chapters(toc, pages, reflowable=False):
 
 
 def estimate_tokens(text):
-    return round(len(text) / 4)
+    """Rough token count, by script: tokenizers need far more tokens per
+    character for Cyrillic, and more again for Kazakh, than for English.
+    Counting every language like English made Russian and Kazakh chapters look
+    2-3x smaller than they are, so they overflowed the context window, and
+    Ollama then silently drops the start of the prompt."""
+    if not text:
+        return 0
+    cyrillic = len(text) - len(CYRILLIC.sub("", text))
+    other = len(text) - cyrillic - len(text.encode("ascii", "ignore"))
+    kazakh = cyrillic and len(text) - len(KAZAKH_LETTERS.sub("", text)) > KAZAKH_SHARE * cyrillic
+    cyrillic_rate = CHARS_PER_TOKEN["kazakh"] if kazakh else CHARS_PER_TOKEN["cyrillic"]
+    ascii_ = len(text) - cyrillic - other
+    return round(ascii_ / CHARS_PER_TOKEN["ascii"] + cyrillic / cyrillic_rate + other / CHARS_PER_TOKEN["other"])
 
 
 def prepare_chapter_chunks(text, whole_limit=WHOLE_CHAPTER_TOKEN_LIMIT):
-    if estimate_tokens(text) < whole_limit:
+    """The chapter whole if it fits, else overlapping parts that each fit."""
+    tokens = estimate_tokens(text)
+    if tokens < whole_limit:
         return [text]
-    return splitter.split_text(text)
+    size = min(CHUNK_SIZE, int(len(text) / tokens * whole_limit))  # characters per part
+    if size == CHUNK_SIZE:
+        return splitter.split_text(text)
+    overlap = min(CHUNK_OVERLAP, size // 10)
+    return RecursiveCharacterTextSplitter(chunk_size=size, chunk_overlap=overlap).split_text(text)

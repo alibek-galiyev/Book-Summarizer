@@ -3,6 +3,8 @@
 import csv
 import io
 
+import pytest
+
 from book_summarizer import extraction, providers, summarize
 
 
@@ -47,6 +49,33 @@ def test_chapter_pages_label():
 def test_estimate_tokens():
     assert extraction.estimate_tokens("") == 0
     assert extraction.estimate_tokens("a" * 400) == 100
+
+
+RUSSIAN = "Война и мир — роман-эпопея Льва Николаевича Толстого, описывающий русское общество. " * 40
+KAZAKH = "Абай Құнанбайұлы — ұлы ақын, ағартушы, жазба қазақ әдебиетінің негізін қалаушы. " * 40
+
+
+def test_estimate_tokens_counts_cyrillic_and_kazakh_as_denser_than_english():
+    english = "War and Peace is a novel by Leo Tolstoy describing Russian society. " * 40
+    per_char = [extraction.estimate_tokens(t) / len(t) for t in (english, RUSSIAN, KAZAKH)]
+    # Measured with qwen3 on Wikipedia text: ~4.3 / 2.5 / 1.4 characters per
+    # token; the old len/4 estimate was 30-60% low for Russian and Kazakh.
+    assert per_char[1] > 1.5 * per_char[0]
+    assert per_char[2] > 1.5 * per_char[1]
+
+
+def test_kazakh_names_in_russian_text_keep_the_russian_rate():
+    text = RUSSIAN + "Алматы, Қонаев. "
+    per_char = extraction.estimate_tokens(text) / len(text)
+    assert per_char == pytest.approx(extraction.estimate_tokens(RUSSIAN) / len(RUSSIAN), rel=0.02)
+
+
+@pytest.mark.parametrize("text", [RUSSIAN * 40, KAZAKH * 40, ("lorem ipsum dolor " * 3000)])
+def test_every_part_fits_a_tight_context(text):
+    limit = 6_553  # (16384 - CTX_RESERVE) / CTX_SAFETY: a model on a small machine
+    chunks = extraction.prepare_chapter_chunks(text, whole_limit=limit)
+    assert len(chunks) > 1
+    assert all(extraction.estimate_tokens(c) <= limit for c in chunks)
 
 
 def test_format_duration():

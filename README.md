@@ -210,7 +210,7 @@ The model list then shows that service's models. Remove `OPENAI_BASE_URL` to use
 
 1. **Extract.** [PyMuPDF](https://pymupdf.readthedocs.io) reads the text of every page, the table of contents, and the title. E-books (EPUB, MOBI, FB2) have no fixed pages, so PyMuPDF lays them out into pages first.
 2. **Find chapters.** The app uses the top-level entries of the book's table of contents. If some are titled "Chapter…", only those are kept; otherwise all top-level entries are listed for you to untick front and back matter. A book without a table of contents is cut into 20-page sections. In e-books, where a chapter can start mid-page, the app finds the chapter heading in the text and cuts there.
-3. **Split.** Chapters that fit the model's context window are sent whole. Longer ones are split into overlapping parts of about 30,000 characters.
+3. **Split.** Chapters that fit the model's context window are sent whole. Longer ones are split into overlapping parts of at most 30,000 characters, and shorter for Russian and Kazakh, which take two to three times more tokens per character than English.
 4. **Take notes (map).** Each part goes to the model with the genre's `chunk.md` prompt, which asks for detailed notes.
 5. **Write the summary (reduce).** All notes for the chapter go to the model with the genre's `chapter.md` prompt, which produces the seven-section summary. This step runs even for a one-part chapter, so every summary has the same shape.
 6. **Assemble.** Summaries are combined into one Markdown document, and converted to HTML for the Anki cards.

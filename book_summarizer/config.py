@@ -55,6 +55,13 @@ NUM_CTX = 40960
 WHOLE_CHAPTER_TOKEN_LIMIT = 30_000
 CHUNK_SIZE = 30_000
 CHUNK_OVERLAP = 500
+# Characters per token, measured with qwen3's tokenizer on Wikipedia text
+# (English 4.3, Russian 2.5, Kazakh 1.4) and rounded down so estimates err high.
+# "other" covers remaining scripts (accents, Greek, CJK, ...) conservatively.
+CHARS_PER_TOKEN = {"ascii": 4.0, "cyrillic": 2.3, "kazakh": 1.3, "other": 1.0}
+# Cyrillic text counts as Kazakh when its Kazakh-only letters pass this share
+# (about 15% in Kazakh text, near 0% in Russian).
+KAZAKH_SHARE = 0.02
 FALLBACK_SECTION_PAGES = 20
 MIN_CHAPTER_CHARS = 200
 
