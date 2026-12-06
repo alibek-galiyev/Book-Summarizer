@@ -68,8 +68,9 @@ logger = logging.getLogger(__name__)
 
 def sidebar_settings():
     with st.sidebar:
-        st.header("Settings")
+        st.header(":material/tune: Settings")
 
+        st.subheader(":material/menu_book: The book", anchor=False)
         genres = available_genres()
         genre = st.selectbox("Book genre", genres, format_func=genre_label)
         hint = GENRES.get(genre, ("", ""))[1]
@@ -84,6 +85,7 @@ def sidebar_settings():
             "Small models write Kazakh noticeably worse than English or Russian.",
         )
 
+        st.subheader(":material/neurology: The model", anchor=False)
         provider = st.selectbox(
             "Where the model runs",
             list(PROVIDERS),
@@ -101,24 +103,28 @@ def sidebar_settings():
         else:
             model, api_key = cloud_model_settings(provider)
 
-        st.divider()
-        if provider == LOCAL:
-            st.caption(
-                "Everything runs on this machine. Long chapters are read in parts, "
-                "then the notes are merged into one structured summary."
-            )
-        elif provider in CLI_TOOLS:
-            st.caption(
-                f"The text of the chapters you summarize is sent to {PROVIDERS[provider][1]} through "
-                f"{cli_tool(provider)[1]}, signed in with your subscription. It counts against your "
-                "plan's usage limits; no API key is used or billed."
-            )
-        else:
-            st.caption(
-                f"The text of the chapters you summarize is sent to {PROVIDERS[provider][1]} and "
-                "billed to the API key above. The key stays in this browser session's memory: "
-                "it is never written to disk, logs, or the saved summaries."
-            )
+        st.space("small")
+        with st.container(border=True):
+            if provider == LOCAL:
+                st.markdown(":green[:material/lock: **Private**]")
+                st.caption(
+                    "Everything runs on this machine. Long chapters are read in parts, "
+                    "then the notes are merged into one structured summary."
+                )
+            elif provider in CLI_TOOLS:
+                st.markdown(":orange[:material/cloud_upload: **Sent to the cloud**]")
+                st.caption(
+                    f"The text of the chapters you summarize is sent to {PROVIDERS[provider][1]} through "
+                    f"{cli_tool(provider)[1]}, signed in with your subscription. It counts against your "
+                    "plan's usage limits; no API key is used or billed."
+                )
+            else:
+                st.markdown(":orange[:material/cloud_upload: **Sent to the cloud**]")
+                st.caption(
+                    f"The text of the chapters you summarize is sent to {PROVIDERS[provider][1]} and "
+                    "billed to the API key above. The key stays in this browser session's memory: "
+                    "it is never written to disk, logs, or the saved summaries."
+                )
     return genre, language, provider, model, api_key, think
 
 
@@ -248,27 +254,34 @@ def cloud_model_settings(provider):
 
 
 def chapter_picker(chapters, file_id, whole_limit):
+    tokens = [estimate_tokens(c.text) for c in chapters]
     rows = [
         {
             "Include": len(c.text.strip()) >= MIN_CHAPTER_CHARS,
             "Chapter": c.title,
             "Pages": c.pages,
-            "Tokens (est.)": estimate_tokens(c.text),
+            "Tokens (est.)": n,
             "Parts": len(prepare_chapter_chunks(c.text, whole_limit)),
         }
-        for c in chapters
+        for c, n in zip(chapters, tokens, strict=True)
     ]
     edited = st.data_editor(
         rows,
         key=f"picker-{file_id}-{whole_limit}",
         hide_index=True,
         width="stretch",
-        height=min(38 * (len(rows) + 1) + 2, 420),
+        height=min(35 * (len(rows) + 1) + 3, 420),
         disabled=["Chapter", "Pages", "Tokens (est.)", "Parts"],
         column_config={
             "Include": st.column_config.CheckboxColumn(width="small"),
             "Chapter": st.column_config.TextColumn(width="large"),
-            "Tokens (est.)": st.column_config.NumberColumn(format="localized"),
+            # A bar, so the long chapters stand out at a glance.
+            "Tokens (est.)": st.column_config.ProgressColumn(
+                format="localized", min_value=0, max_value=max(max(tokens), 1), width="small"
+            ),
+            "Parts": st.column_config.NumberColumn(
+                width="small", help="How many pieces the model reads the chapter in"
+            ),
         },
     )
     return [c for c, row in zip(chapters, edited, strict=True) if row["Include"]]
@@ -345,7 +358,7 @@ def run_summaries(selected, book_title, genre, language, provider, model, api_ke
             run["saved_to"] = str(save_run(run))
         except OSError:  # the download buttons still work
             logger.warning("Couldn't save the summaries to %s", RESULTS_DIR, exc_info=True)
-        with live.expander(f"{chapter.title} · {format_duration(entry['seconds'])}"):
+        with live.expander(f"{chapter.title} · {format_duration(entry['seconds'])}", icon=":material/check_circle:"):
             st.markdown(entry["summary"])
 
     run["seconds"] = perf_counter() - started
@@ -357,7 +370,7 @@ def show_results(run):
     skipped = [c for c in run["chapters"] if not c["summary"]]
 
     st.divider()
-    st.subheader("Summary")
+    st.subheader(":material/summarize: Summary")
     if run["error"]:
         st.error(run["error"])
     for c in skipped:
@@ -400,7 +413,7 @@ def show_results(run):
             st.caption(f"Both files are also saved next to `{run['saved_to']}`.")
 
     for i, c in enumerate(done):
-        with st.expander(f"{c['title']} · pp. {c['pages']}", expanded=(i == 0)):
+        with st.expander(f"{c['title']} · pp. {c['pages']}", expanded=(i == 0), icon=":material/bookmark:"):
             st.markdown(c["summary"])
 
 
@@ -409,19 +422,19 @@ def summary_section(selected, chapters, book_title, whole_limit, settings, file_
     total_tokens = sum(estimate_tokens(c.text) for c in selected)
     calls = sum(len(prepare_chapter_chunks(c.text, whole_limit)) + 1 for c in selected)
     if provider == LOCAL:
-        num_ctx = context_size(selected, model) if model else NUM_CTX
-        where = f"{num_ctx:,}-token context"
+        num_ctx = (context_size(selected, model) if model else None) or NUM_CTX
+        where = ("Context", f"{num_ctx // 1024}K", f"{num_ctx:,} tokens per model call")
     elif provider in CLI_TOOLS:
-        where = f"sent to {PROVIDERS[provider][1]}, on your subscription"
+        where = ("Billing", "Plan", f"Sent to {PROVIDERS[provider][1]}, on your subscription")
     else:
-        where = f"sent to {PROVIDERS[provider][1]}, billed to your key"
-    left, right = st.columns([2, 1], vertical_alignment="center")
-    left.caption(
-        f"{len(selected)} of {len(chapters)} chapters selected · "
-        f"about {total_tokens:,} tokens · {calls} model calls · {where}"
-    )
+        where = ("Billing", "API key", f"Sent to {PROVIDERS[provider][1]}, billed to your key")
+    with st.container(horizontal=True, gap="small"):
+        st.metric("Chapters", f"{len(selected)} of {len(chapters)}", border=True)
+        st.metric("Tokens", f"~{total_tokens:,}", border=True, help="Estimated length of the ticked chapters")
+        st.metric("Model calls", calls, border=True, help="One per part, plus one per chapter to merge the notes")
+        st.metric(where[0], where[1], border=True, help=where[2])
     label = "Summarize 1 chapter" if len(selected) == 1 else f"Summarize {len(selected)} chapters"
-    start = right.button(
+    start = st.button(
         label,
         type="primary",
         icon=":material/auto_stories:",
@@ -644,7 +657,7 @@ def run_vocabulary(words, book_title, language, provider, model, api_key, think,
 def show_vocabulary(vocab):
     cards = vocab["cards"]
     st.divider()
-    st.subheader("Vocabulary cards")
+    st.subheader(":material/style: Vocabulary cards")
     if vocab["error"]:
         st.error(vocab["error"])
     if vocab["missing"]:
@@ -709,18 +722,35 @@ def setup_logging():
     root.propagate = False
 
 
+def empty_state():
+    """What the app does, in three steps, shown until a book is uploaded."""
+    st.space("small")
+    steps = [
+        (":material/upload_file:", "Upload", "A PDF, EPUB, MOBI, or FB2. Books with a table of contents work best."),
+        (":material/checklist:", "Choose", "Each chapter's length shows up front, so you know the cost."),
+        (":material/auto_stories:", "Read", "Get structured summaries, or Anki cards for the hard words."),
+    ]
+    for column, (icon, title, text) in zip(st.columns(3), steps, strict=True):
+        with column.container(border=True, height="stretch"):
+            st.markdown(f"##### {icon} {title}")
+            st.caption(text)
+
+
 def main():
     setup_logging()
     st.set_page_config(page_title="Book Summarizer", page_icon="📚", layout="centered")
-    st.title("Book Summarizer")
-    st.caption("Chapter-by-chapter summaries of a book, written by a local Ollama model or a hosted one.")
+    st.title(":material/auto_stories: Book Summarizer", anchor=False)
+    st.markdown(
+        "Chapter-by-chapter summaries and vocabulary cards for any book, "
+        "written by a local Ollama model or a hosted one."
+    )
 
     settings = sidebar_settings()
     provider, model = settings[2], settings[3]
 
     pdf = st.file_uploader("Upload a book (PDF, EPUB, MOBI, or FB2)", type=list(BOOK_FORMATS))
     if pdf is None:
-        st.info("Upload a book to see its chapters. Books with a table of contents work best.")
+        empty_state()
         return
 
     file_bytes = pdf.getvalue()

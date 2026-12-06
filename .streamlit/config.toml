@@ -1,18 +1,38 @@
+[client]
+# No "Deploy" button: the app is meant to run on your own computer.
+toolbarMode = "minimal"
+
 [theme]
 primaryColor = "#B4532A"
 headingFont = "serif"
+headingFontWeights = [700, 600, 600, 600, 600, 600]
 baseRadius = "medium"
+showSidebarBorder = true
 
 [theme.light]
 backgroundColor = "#FBF8F3"
 secondaryBackgroundColor = "#F1EADE"
 textColor = "#2B2622"
+borderColor = "#E4D9C8"
+linkColor = "#9A4422"
+
+[theme.light.sidebar]
+backgroundColor = "#F4EEE4"
+secondaryBackgroundColor = "#FBF8F3"
+borderColor = "#E4D9C8"
 
 [theme.dark]
 primaryColor = "#E08A5B"
 backgroundColor = "#1B1917"
 secondaryBackgroundColor = "#28241F"
 textColor = "#EDE6DC"
+borderColor = "#3A342D"
+linkColor = "#E9A27A"
+
+[theme.dark.sidebar]
+backgroundColor = "#221F1C"
+secondaryBackgroundColor = "#2E2924"
+borderColor = "#3A342D"
 
 [server]
 # Only this computer can open the app. Without this, Streamlit also answers
