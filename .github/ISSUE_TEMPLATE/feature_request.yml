@@ -1,0 +1,21 @@
+name: Idea or improvement
+description: A new feature, genre, language, or a better prompt
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What would this let you do?
+      description: The problem or wish first, the solution second.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: How could it work?
+  - type: checkboxes
+    id: help
+    attributes:
+      label: Contributing
+      options:
+        - label: I'd like to send a pull request for this

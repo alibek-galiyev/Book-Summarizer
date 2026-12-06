@@ -180,6 +180,11 @@ def cli_model_settings(provider):
         return None
     if signed_in is None:
         st.caption(f"If a run fails to sign in, run `{login}` in a terminal once and sign in there.")
+    if program == CLI_TOOLS["gemini-cli"][0]:
+        st.warning(
+            "Experimental: the Gemini CLI route hasn't been tested end to end. If a run fails, "
+            "install the Antigravity CLI (`agy`), which the app prefers, or use a Gemini API key."
+        )
     model = st.selectbox(
         f"{tool} model",
         [CLI_DEFAULT_MODEL, *presets],
@@ -696,7 +701,11 @@ def setup_logging():
     handler = logging.StreamHandler()
     handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
     root.addHandler(handler)
-    root.setLevel(os.environ.get("LOG_LEVEL", "INFO").upper())
+    level = os.environ.get("LOG_LEVEL", "INFO").strip().upper()
+    if not isinstance(logging.getLevelName(level), int):  # a typo must not stop the app
+        root.warning("Unknown LOG_LEVEL %r; using INFO", level)
+        level = "INFO"
+    root.setLevel(level)
     root.propagate = False
 
 

@@ -56,3 +56,17 @@ def test_small_context_model_does_not_crash_the_sidebar(monkeypatch, platform):
     monkeypatch.setattr(sys, "platform", platform)
     at = _run()
     assert not any("Tight on memory" in c.value for c in at.caption)
+
+
+@pytest.mark.parametrize(("installed", "experimental"), [({"gemini"}, True), ({"gemini", "agy"}, False)])
+def test_gemini_cli_is_flagged_experimental_unless_antigravity_is_used(monkeypatch, installed, experimental):
+    import shutil
+
+    from book_summarizer import providers
+
+    monkeypatch.setattr(shutil, "which", lambda p: f"/usr/bin/{p}" if p in installed else None)
+    monkeypatch.setattr(providers, "antigravity_models", lambda: ())
+    at = _run()
+    at.sidebar.selectbox[2].select("gemini-cli").run()
+    assert not at.exception, [e.value for e in at.exception]
+    assert any("Experimental" in w.value for w in at.warning) is experimental

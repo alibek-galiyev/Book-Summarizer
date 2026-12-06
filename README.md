@@ -26,6 +26,7 @@ It runs in your browser, on your own computer. You choose where the AI runs:
 - [Troubleshooting](#troubleshooting)
 - [Security and privacy](#security-and-privacy)
 - [FAQ](#faq)
+- [Contributing](#contributing)
 - [License](#license)
 
 ---
@@ -85,7 +86,7 @@ On Windows, follow the [uv installation guide](https://docs.astral.sh/uv/getting
 git clone https://github.com/alibek-galiyev/Book-Summarizer.git
 cd Book-Summarizer
 uv sync                        # installs the dependencies into .venv
-uv run streamlit run app.py    # starts the app
+uv run book-summarizer         # starts the app (same as: uv run streamlit run app.py)
 ```
 
 Your browser opens at <http://localhost:8501>. If it doesn't, open that address yourself. Stop the app with `Ctrl+C` in the terminal.
@@ -131,7 +132,7 @@ If you pay for a chat plan, the app can use it through the provider's official c
 |---|---|---|
 | Claude Pro / Max | [Claude Code](https://claude.com/claude-code) (`claude`) | `claude auth login` |
 | ChatGPT Plus / Pro | [Codex CLI](https://developers.openai.com/codex/cli) (`codex`) | `codex login` |
-| Google AI plans | Antigravity CLI (`agy`), or the older [Gemini CLI](https://github.com/google-gemini/gemini-cli) (`gemini`) | run `agy` (or `gemini`) and sign in with Google |
+| Google AI plans | Antigravity CLI (`agy`), or the older [Gemini CLI](https://github.com/google-gemini/gemini-cli) (`gemini`, **experimental**) | run `agy` (or `gemini`) and sign in with Google |
 
 Then choose **Claude · your subscription**, **ChatGPT · your subscription**, or **Gemini · your subscription** in the sidebar. The sidebar tells you if the tool is missing or not signed in.
 
@@ -141,7 +142,7 @@ Good to know:
 - These tools are coding assistants. The app runs them with their tools, web search, and your personal settings switched off, in an empty temporary folder, so the book text is only read, never acted on. Antigravity has no switch that removes its tools entirely; the app relies on its non-interactive mode refusing commands and file writes, plus deny rules, which is a weaker lock than for the other two.
 - API-key environment variables are hidden from these tools, so they cannot quietly switch to paid API billing.
 - Whether scripted use of a subscription fits a provider's terms is up to that provider; check them if you plan heavy use.
-- The Claude Code, Codex, and Antigravity routes are tested. The older Gemini CLI route has not been run end to end.
+- The Claude Code, Codex, and Antigravity routes are tested. **The older Gemini CLI route is experimental:** it has not been run end to end, and the sidebar says so when it is in use. When both are installed the app uses Antigravity. If the Gemini CLI fails for you, please [open an issue](https://github.com/alibek-galiyev/Book-Summarizer/issues/new/choose).
 
 ### Option 3: an API key, pay per use
 
@@ -224,7 +225,18 @@ All model calls go through [LangChain](https://python.langchain.com) chains (`pr
 
 ```
 .
-├── app.py                 # the whole app: extraction, chapters, prompts, models, UI
+├── app.py                 # entry point for `streamlit run app.py`
+├── book_summarizer/       # the code
+│   ├── config.py          #   settings: paths, genres, languages, model limits, providers
+│   ├── extraction.py      #   reading books, finding chapters, splitting into parts
+│   ├── local_models.py    #   Ollama models and how much context fits in memory
+│   ├── providers.py       #   API and subscription (CLI) models; key redaction
+│   ├── summarize.py       #   prompts, the summary chain, Markdown/HTML/Anki output
+│   ├── vocab.py           #   vocabulary flashcards
+│   ├── ui.py              #   the Streamlit interface
+│   └── __main__.py        #   the `book-summarizer` command
+├── tests/                 # pytest suite (`uv run pytest`)
+├── .github/               # CI workflow, issue and pull request templates
 ├── prompts/
 │   ├── nonfiction/        # one folder per genre, three prompt files each
 │   │   ├── system.md      #   the model's role and rules
@@ -240,10 +252,9 @@ All model calls go through [LangChain](https://python.langchain.com) chains (`pr
 ├── uv.lock                # exact dependency versions
 ├── LICENSE.md             # PolyForm Noncommercial 1.0.0 (personal use)
 ├── CLAUDE.md, AGENTS.md   # architecture notes for AI coding assistants
+├── CONTRIBUTING.md        # how to set up, test, and send changes
 └── results/               # your summaries (created on first run, not committed)
 ```
-
-`src/book_summarizer_local/` is an unused package stub left by `uv init`; the app is started only with `streamlit run app.py`.
 
 ---
 
@@ -280,6 +291,7 @@ Literal curly braces, as in LaTeX or code, must be doubled: `{{` and `}}`.
 | Usage limit or quota errors | Your subscription allowance is used up for now. Wait, or switch to another option. Finished chapters are kept. |
 | Chapters look wrong or missing | The book's table of contents may be incomplete. Untick the wrong rows, or check the book in an e-book reader. Scanned PDFs (images only) have no text to summarize. |
 | Summary headings are in English instead of the chosen language | Small local models sometimes ignore the instruction. A larger model fixes it. |
+| Something fails quietly, or you want to report a bug | Start the app with `LOG_LEVEL=DEBUG uv run book-summarizer` and look at the terminal. API keys are never written to the log. |
 
 ---
 
@@ -313,6 +325,12 @@ The app is designed for one person on their own computer. Before putting it on a
 **Can I resume an interrupted run?** Finished chapters are kept on screen and in `results/`. To continue, untick the chapters that are done and run the rest.
 
 **Is there a command-line version?** No, the app is browser-only. The functions in `app.py` can be imported for scripting: `PYTHONPATH=. python -c "import app"`.
+
+---
+
+## Contributing
+
+Bug reports, prompt improvements, and pull requests are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md) for setup, tests, and the few rules that keep API keys safe.
 
 ---
 

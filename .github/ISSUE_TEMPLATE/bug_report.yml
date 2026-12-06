@@ -1,0 +1,60 @@
+name: Bug report
+description: Something doesn't work as described
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting! **Never paste an API key**, even an old one. If the bug is about security, report it privately instead (Security tab → Report a vulnerability).
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Upload a 300-page EPUB with a table of contents
+        2. Pick Fiction, Russian, Ollama, qwen3.5:9b
+        3. Click Summarize
+    validations:
+      required: true
+  - type: dropdown
+    id: provider
+    attributes:
+      label: Where does the model run?
+      options:
+        - Ollama (local)
+        - Claude subscription (CLI)
+        - ChatGPT subscription (CLI)
+        - Gemini subscription (agy / gemini CLI)
+        - Anthropic API
+        - OpenAI API (or OPENAI_BASE_URL)
+        - Google API
+        - Not related to a model
+    validations:
+      required: true
+  - type: input
+    id: model
+    attributes:
+      label: Model
+      placeholder: qwen3.5:9b
+  - type: dropdown
+    id: format
+    attributes:
+      label: Book format
+      options: [PDF, EPUB, MOBI, FB2, Not related to a book]
+  - type: input
+    id: system
+    attributes:
+      label: Operating system and computer
+      placeholder: macOS 26, M4 Pro, 48 GB
+  - type: textarea
+    id: logs
+    attributes:
+      label: Log output
+      description: Start the app with `LOG_LEVEL=DEBUG uv run book-summarizer` and paste what the terminal shows. Keys are removed from the log, but check before posting.
+      render: text
