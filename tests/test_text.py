@@ -3,61 +3,61 @@
 import csv
 import io
 
-import app as bs
+from book_summarizer import extraction, providers, summarize
 
 
 def test_clean_output_drops_reasoning_blocks():
-    assert bs.clean_output("<think>hmm\nlong</think>\n\n# Summary") == "# Summary"
+    assert summarize.clean_output("<think>hmm\nlong</think>\n\n# Summary") == "# Summary"
 
 
 def test_clean_output_handles_reasoning_without_opening_tag():
-    assert bs.clean_output("reasoning leaked</think>  Answer") == "Answer"
+    assert summarize.clean_output("reasoning leaked</think>  Answer") == "Answer"
 
 
 def test_clean_output_unwraps_outer_fence_only():
-    assert bs.clean_output("```markdown\n# Title\n\ntext\n```") == "# Title\n\ntext"
-    assert bs.clean_output("```\nplain\n```") == "plain"
+    assert summarize.clean_output("```markdown\n# Title\n\ntext\n```") == "# Title\n\ntext"
+    assert summarize.clean_output("```\nplain\n```") == "plain"
     inner = "Intro\n\n```python\nprint(1)\n```\n\nOutro"
-    assert bs.clean_output(inner) == inner
+    assert summarize.clean_output(inner) == inner
 
 
 def test_redact_hides_the_key():
-    assert bs.redact("401: key sk-abc123 rejected", "sk-abc123") == "401: key ••• rejected"
-    assert bs.redact("nothing secret", "") == "nothing secret"
+    assert providers.redact("401: key sk-abc123 rejected", "sk-abc123") == "401: key ••• rejected"
+    assert providers.redact("nothing secret", "") == "nothing secret"
 
 
 def test_safe_filename_strips_path_and_reserved_characters():
-    name = bs.safe_filename("../../etc/passwd")
+    name = summarize.safe_filename("../../etc/passwd")
     assert "/" not in name and not name.startswith(".")
     assert name.endswith(".md")
-    assert bs.safe_filename('a:b*c?"d<e>f|g\\h') == "a b c d e f g h.md"
-    assert bs.safe_filename("Title\x00\nwith control", ".csv") == "Title with control.csv"
+    assert summarize.safe_filename('a:b*c?"d<e>f|g\\h') == "a b c d e f g h.md"
+    assert summarize.safe_filename("Title\x00\nwith control", ".csv") == "Title with control.csv"
 
 
 def test_safe_filename_fallback_and_length_cap():
-    assert bs.safe_filename(" ... ") == "book summary.md"
-    assert len(bs.safe_filename("x" * 500)) == 120 + len(".md")
+    assert summarize.safe_filename(" ... ") == "book summary.md"
+    assert len(summarize.safe_filename("x" * 500)) == 120 + len(".md")
 
 
 def test_chapter_pages_label():
-    assert bs.Chapter("t", 5, 6, "").pages == "5"
-    assert bs.Chapter("t", 5, 9, "").pages == "5–8"
+    assert extraction.Chapter("t", 5, 6, "").pages == "5"
+    assert extraction.Chapter("t", 5, 9, "").pages == "5–8"
 
 
 def test_estimate_tokens():
-    assert bs.estimate_tokens("") == 0
-    assert bs.estimate_tokens("a" * 400) == 100
+    assert extraction.estimate_tokens("") == 0
+    assert extraction.estimate_tokens("a" * 400) == 100
 
 
 def test_format_duration():
-    assert bs.format_duration(5) == "5 s"
-    assert bs.format_duration(65) == "1 min 5 s"
-    assert bs.format_duration(3725) == "1 h 2 min"
+    assert summarize.format_duration(5) == "5 s"
+    assert summarize.format_duration(65) == "1 min 5 s"
+    assert summarize.format_duration(3725) == "1 h 2 min"
 
 
 def test_as_section_drops_title_and_demotes_headings():
     summary = "\n# Chapter 1\n\n## Key ideas\n\n```python\n# a comment\n```\n\n###### deepest"
-    out = bs.as_section(summary)
+    out = summarize.as_section(summary)
     assert out.splitlines()[0] == "### Key ideas"
     assert "# a comment" in out.splitlines()  # untouched inside the code fence
     assert out.endswith("###### deepest")  # already at the deepest level
@@ -82,7 +82,7 @@ def _run(**extra):
 
 
 def test_build_markdown():
-    md = bs.build_markdown(_run())
+    md = summarize.build_markdown(_run())
     assert md.startswith("# My Book\n")
     assert "generated locally with `qwen3.5:9b`" in md
     assert "## Contents\n\n1. One\n2. Two" in md
@@ -90,34 +90,34 @@ def test_build_markdown():
 
 
 def test_build_markdown_language_and_hosted():
-    md = bs.build_markdown(_run(language="ru", provider="anthropic"))
+    md = summarize.build_markdown(_run(language="ru", provider="anthropic"))
     assert "## Содержание" in md
     assert "· Russian ·" in md
     assert "locally" not in md
 
 
 def test_summary_html_math_and_markdown():
-    out = bs.summary_html("A **bold** $x^2$ and $$a<b$$")
+    out = summarize.summary_html("A **bold** $x^2$ and $$a<b$$")
     assert "<strong>bold</strong>" in out
     assert "\\(x^2\\)" in out
     assert "\\[a&lt;b\\]" in out
 
 
 def test_summary_html_leaves_prices_alone():
-    out = bs.summary_html("It costs $5 and $10.")
+    out = summarize.summary_html("It costs $5 and $10.")
     assert "\\(" not in out
 
 
 def test_build_anki_csv_round_trips():
-    rows = list(csv.reader(io.StringIO(bs.build_anki_csv(_run())), delimiter=";"))
+    rows = list(csv.reader(io.StringIO(summarize.build_anki_csv(_run())), delimiter=";"))
     assert [r[0] for r in rows] == ["One", "Two"]
     assert "<strong>summary</strong>" in rows[0][1]
     assert '"quotes"' in rows[1][1]
 
 
 def test_save_run_writes_both_files(tmp_path, monkeypatch):
-    monkeypatch.setattr(bs, "RESULTS_DIR", tmp_path / "results")
-    target = bs.save_run(_run(started="2026-12-06 10-00"))
+    monkeypatch.setattr(summarize, "RESULTS_DIR", tmp_path / "results")
+    target = summarize.save_run(_run(started="2026-12-06 10-00"))
     assert target.exists() and target.suffix == ".md"
     assert target.with_suffix(".csv").exists()
     assert target.parent == tmp_path / "results"
