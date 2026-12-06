@@ -1042,7 +1042,7 @@ def local_model_settings():
     default = models.index(DEFAULT_MODEL) if DEFAULT_MODEL in models else 0
     model = st.selectbox("Ollama model", models, index=default)
     st.caption("Models from `ollama list`. Larger models are slower but follow the summary format better.")
-    params, cap = model_info(model)[0], context_cap(model)
+    (params, max_ctx), cap = model_info(model), context_cap(model)
     fits = context_that_fits(model)
     if fits is not None and fits < MIN_NUM_CTX:
         usable, size = memory_gb(model)
@@ -1051,7 +1051,7 @@ def local_model_settings():
             f"the GPU about {usable:.0f} GB, which leaves no room to read a chapter. A run will "
             "most likely stop with “Insufficient Memory”. Pick a smaller model."
         )
-    elif cap < NUM_CTX:
+    elif fits is not None and fits < max_ctx and cap < NUM_CTX:  # memory, not the model, is the limit
         usable, size = memory_gb(model)
         st.caption(
             f"**Tight on memory**: this model takes {size:.0f} of the {usable:.0f} GB the GPU can "
