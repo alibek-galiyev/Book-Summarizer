@@ -1,4 +1,5 @@
 """Splitting a book into chapters and chapters into model-sized chunks."""
+
 import pymupdf
 
 import app as bs

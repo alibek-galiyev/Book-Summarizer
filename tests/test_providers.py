@@ -1,4 +1,5 @@
 """Hosted and subscription providers. Nothing here talks to a real service."""
+
 import subprocess
 from pathlib import Path
 from types import SimpleNamespace
@@ -19,7 +20,16 @@ def test_env_api_key(monkeypatch):
 
 
 def test_openai_model_list_keeps_chat_models(monkeypatch):
-    ids = ["gpt-5", "text-embedding-3-large", "whisper-1", "o3", "gpt-4o-realtime", "dall-e-3", "codex-mini", "gpt-image-1"]
+    ids = [
+        "gpt-5",
+        "text-embedding-3-large",
+        "whisper-1",
+        "o3",
+        "gpt-4o-realtime",
+        "dall-e-3",
+        "codex-mini",
+        "gpt-image-1",
+    ]
 
     class FakeOpenAI:
         def __init__(self, **kwargs):
@@ -33,6 +43,7 @@ def test_openai_model_list_keeps_chat_models(monkeypatch):
 
 
 # ---------- subscription CLIs ----------
+
 
 def test_claude_cli_runs_without_tools_or_user_config():
     command, output = bs.cli_command("claude-cli", "/bin/claude", "default", "SYS", "/tmp/w")

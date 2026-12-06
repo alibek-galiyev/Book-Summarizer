@@ -1,4 +1,5 @@
 """Vocabulary cards: word statistics, the model's JSON, and the Anki export."""
+
 import csv
 import io
 
@@ -26,7 +27,9 @@ def test_parse_word_cards_salvages_a_broken_array():
 
 
 def test_parse_word_cards_drops_incomplete_and_odd_items():
-    text = '[{"word": "x1", "definition": ""}, "string", 3, {"definition": "no word"}, {"word": "ok", "definition": "d"}]'
+    text = (
+        '[{"word": "x1", "definition": ""}, "string", 3, {"definition": "no word"}, {"word": "ok", "definition": "d"}]'
+    )
     assert list(bs.parse_word_cards(text)) == ["ok"]
     assert bs.parse_word_cards("no json at all") == {}
     assert bs.parse_word_cards('{"word": "single", "definition": "object"}') == {
@@ -56,9 +59,16 @@ def test_find_vocabulary_merges_and_filters():
 
 
 def _card(**extra):
-    card = {"word": "obstinate", "definition": "stubborn <adj>", "translation": "упрямый",
-            "formed_from": "", "sentence": "", "zipf": 2.0,
-            "quote": "He was obstinate & proud.", "form": "obstinate"}
+    card = {
+        "word": "obstinate",
+        "definition": "stubborn <adj>",
+        "translation": "упрямый",
+        "formed_from": "",
+        "sentence": "",
+        "zipf": 2.0,
+        "quote": "He was obstinate & proud.",
+        "form": "obstinate",
+    }
     card.update(extra)
     return card
 
@@ -80,8 +90,9 @@ def test_build_words_csv():
 
 def test_save_vocabulary(tmp_path, monkeypatch):
     monkeypatch.setattr(bs, "RESULTS_DIR", tmp_path)
-    path = bs.save_vocabulary({"cards": [_card()], "language": "en", "book_title": "B/ook",
-                               "model": "m", "started": "s"})
+    path = bs.save_vocabulary(
+        {"cards": [_card()], "language": "en", "book_title": "B/ook", "model": "m", "started": "s"}
+    )
     assert path.parent == tmp_path and path.name == "B ook words (m, s).csv"
 
 

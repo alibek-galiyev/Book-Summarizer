@@ -3,6 +3,7 @@ import hashlib
 import html
 import io
 import json
+import logging
 import math
 import os
 import re
@@ -38,6 +39,8 @@ RESULTS_DIR = Path(__file__).resolve().parent / "results"
 BOOK_FORMATS = ("pdf", "epub", "mobi", "fb2")
 
 # API keys can live in a .env file next to this script (see .env.example).
+logger = logging.getLogger("book_summarizer")
+
 load_dotenv(Path(__file__).resolve().parent / ".env")
 
 # E-books often carry CSS that MuPDF complains about on stderr; it is harmless.
@@ -69,8 +72,8 @@ LANGUAGE_RULE = (
     "OUTPUT LANGUAGE: {language}. Write the whole response in natural, fluent {language}, "
     "whatever language the source is in. The section headings above are in English only as "
     "a template: never copy them in English. Write each one in {language}, keeping its number "
-    "and Markdown level, the way \"## 7. Key Takeaways\" becomes \"## 7. {heading_example}\". "
-    "Translate fixed phrases such as \"Not specified\" too. Keep code, identifiers, LaTeX, and "
+    'and Markdown level, the way "## 7. Key Takeaways" becomes "## 7. {heading_example}". '
+    'Translate fixed phrases such as "Not specified" too. Keep code, identifiers, LaTeX, and '
     "names without an established {language} form exactly as in the source."
 )
 
@@ -109,12 +112,19 @@ PROVIDERS = {
     "claude-cli": ("Claude · your subscription", "Anthropic", (), ""),
     "codex-cli": ("ChatGPT · your subscription", "OpenAI", (), ""),
     "gemini-cli": ("Gemini · your subscription", "Google", (), ""),
-    "anthropic": ("Claude · Anthropic API", "Anthropic", ("ANTHROPIC_API_KEY",),
-                  "https://platform.claude.com/settings/keys"),
-    "openai": ("ChatGPT · OpenAI API", "OpenAI", ("OPENAI_API_KEY",),
-               "https://platform.openai.com/api-keys"),
-    "google": ("Gemini · Google API", "Google", ("GOOGLE_API_KEY", "GEMINI_API_KEY"),
-               "https://aistudio.google.com/apikey"),
+    "anthropic": (
+        "Claude · Anthropic API",
+        "Anthropic",
+        ("ANTHROPIC_API_KEY",),
+        "https://platform.claude.com/settings/keys",
+    ),
+    "openai": ("ChatGPT · OpenAI API", "OpenAI", ("OPENAI_API_KEY",), "https://platform.openai.com/api-keys"),
+    "google": (
+        "Gemini · Google API",
+        "Google",
+        ("GOOGLE_API_KEY", "GEMINI_API_KEY"),
+        "https://aistudio.google.com/apikey",
+    ),
 }
 # Subscription access goes through the provider's official CLI, which holds
 # the login itself; this app never sees a token. id -> (executable, name of
@@ -123,12 +133,16 @@ PROVIDERS = {
 # from the tool's environment so it cannot quietly switch to paid API billing).
 CLI_DEFAULT_MODEL = "default"
 CLI_TOOLS = {
-    "claude-cli": ("claude", "Claude Code", "claude auth login", ("auth", "status"),
-                   ("opus", "sonnet", "haiku"), ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN")),
-    "codex-cli": ("codex", "Codex CLI", "codex login", ("login", "status"),
-                  (), ("OPENAI_API_KEY", "CODEX_API_KEY")),
-    "gemini-cli": ("gemini", "Gemini CLI", "gemini", None,
-                   (), ("GEMINI_API_KEY", "GOOGLE_API_KEY")),
+    "claude-cli": (
+        "claude",
+        "Claude Code",
+        "claude auth login",
+        ("auth", "status"),
+        ("opus", "sonnet", "haiku"),
+        ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"),
+    ),
+    "codex-cli": ("codex", "Codex CLI", "codex login", ("login", "status"), (), ("OPENAI_API_KEY", "CODEX_API_KEY")),
+    "gemini-cli": ("gemini", "Gemini CLI", "gemini", None, (), ("GEMINI_API_KEY", "GOOGLE_API_KEY")),
 }
 # Google's subscription is reached through the Antigravity CLI (`agy`) when it
 # is installed, and through the older Gemini CLI otherwise.
@@ -137,8 +151,7 @@ ANTIGRAVITY = ("agy", "Antigravity CLI", "agy", None, (), ("GEMINI_API_KEY", "GO
 # anything that needs a permission (commands, file writes); these rules also
 # refuse the rest. Passed with --settings, so nothing is saved.
 ANTIGRAVITY_SETTINGS = (
-    '{"permissions":{"deny":["command(*)","write_file(*)","edit_file(*)",'
-    '"search_web","search_web(*)","read_url(*)"]}}'
+    '{"permissions":{"deny":["command(*)","write_file(*)","edit_file(*)","search_web","search_web(*)","read_url(*)"]}}'
 )
 ANTIGRAVITY_ERRORS = ("jetski:", "Error:", "AGY_ERROR")  # it reports these with exit code 0
 CLI_TIMEOUT = 900  # seconds per request
@@ -159,7 +172,10 @@ CLAUDE_MAX_TOKENS = 32_000
 # Claude models that can decline a request on safety grounds and support
 # handing it to another Claude model inside the same API call.
 CLAUDE_FALLBACK_MODELS = (
-    "claude-fable-5-2", "claude-fable-5-1", "claude-opus-5", "claude-sonnet-5-5",
+    "claude-fable-5-2",
+    "claude-fable-5-1",
+    "claude-opus-5",
+    "claude-sonnet-5-5",
 )
 CLAUDE_FALLBACK_BETA = "server-side-fallback-2026-07-01"
 
@@ -204,12 +220,9 @@ class Chapter:
 
 # ---------- prompts and model ----------
 
+
 def available_genres():
-    found = [
-        d.name
-        for d in PROMPTS_DIR.iterdir()
-        if d.is_dir() and all((d / name).is_file() for name in PROMPT_FILES)
-    ]
+    found = [d.name for d in PROMPTS_DIR.iterdir() if d.is_dir() and all((d / name).is_file() for name in PROMPT_FILES)]
     return [g for g in GENRES if g in found] + sorted(g for g in found if g not in GENRES)
 
 
@@ -227,6 +240,7 @@ def list_models():
     try:
         names = [m.model for m in ollama.list().models]
     except Exception:
+        logger.debug("Ollama is unreachable", exc_info=True)
         return None
     return sorted(n for n in names if n and "embed" not in n)
 
@@ -236,6 +250,7 @@ def supports_thinking(model):
     try:
         return "thinking" in (ollama.show(model).capabilities or [])
     except Exception:
+        logger.warning("Couldn't read the capabilities of %s; thinking is off", model, exc_info=True)
         return False
 
 
@@ -248,6 +263,7 @@ def model_info(model):
     try:
         shown = ollama.show(model)
     except Exception:
+        logger.warning("Couldn't read the size of %s; assuming a small model", model, exc_info=True)
         return 0.0, NUM_CTX
     size = re.fullmatch(r"([\d.]+)\s*([KMBT])", (shown.details.parameter_size or "").strip().upper())
     scale = {"K": 1e-6, "M": 1e-3, "B": 1.0, "T": 1e3}
@@ -270,13 +286,14 @@ def memory_gb(model):
         total = os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE") / 2**30
         size = next(m.size for m in ollama.list().models if m.model == model) / 2**30
     except Exception:
+        logger.warning("Couldn't measure memory for %s; not capping the context", model, exc_info=True)
         return None
     usable = total * MAC_GPU_MEMORY_SHARE
     try:  # a limit the user has set by hand, in MB; 0 means the default
         done = subprocess.run(["sysctl", "-n", "iogpu.wired_limit_mb"], capture_output=True, text=True, timeout=5)
         usable = int(done.stdout.strip()) / 1024 or usable
     except (OSError, ValueError, subprocess.TimeoutExpired):
-        pass
+        logger.debug("No iogpu.wired_limit_mb; using the default GPU share", exc_info=True)
     return usable, size
 
 
@@ -336,6 +353,7 @@ def get_llm(model=DEFAULT_MODEL, think=False, num_ctx=NUM_CTX):
 
 # ---------- hosted (paid API) models ----------
 
+
 def env_api_key(provider):
     """The provider's API key from the environment or .env, or ""."""
     for name in PROVIDERS[provider][2]:
@@ -375,7 +393,8 @@ def claude_llm(model, api_key):
     client = anthropic.Anthropic(api_key=api_key, timeout=CLOUD_TIMEOUT, max_retries=CLOUD_MAX_RETRIES)
     try:  # older models have a lower output cap than CLAUDE_MAX_TOKENS
         max_tokens = min(CLAUDE_MAX_TOKENS, client.models.retrieve(model).max_tokens or CLAUDE_MAX_TOKENS)
-    except Exception:
+    except Exception as exc:  # the key may be in the message, so no traceback
+        logger.warning("Couldn't read the output cap of %s (%s); using 16,000", model, redact(str(exc), api_key))
         max_tokens = 16_000
 
     def call(prompt_value):
@@ -405,6 +424,7 @@ def claude_llm(model, api_key):
 
 # ---------- subscription models, through the provider's CLI ----------
 
+
 def cli_tool(provider):
     """The CLI_TOOLS entry of a subscription provider."""
     if provider == "gemini-cli" and shutil.which(ANTIGRAVITY[0]):
@@ -418,6 +438,7 @@ def antigravity_models():
     try:
         done = subprocess.run([ANTIGRAVITY[0], "models"], capture_output=True, text=True, timeout=30, check=False)
     except (OSError, subprocess.TimeoutExpired):
+        logger.warning("`agy models` failed", exc_info=True)
         return []
     return [line.split("\t")[0].strip() for line in done.stdout.splitlines() if "\t" in line]
 
@@ -429,24 +450,42 @@ def cli_command(provider, executable, model, system, workdir):
     chosen = [] if model == CLI_DEFAULT_MODEL else ["--model", model]
     if provider == "claude-cli":
         return [
-            executable, "--print", "--output-format", "text",
-            "--system-prompt", system,
-            "--tools", "",
-            "--strict-mcp-config", "--disable-slash-commands",
-            "--setting-sources", "", "--no-session-persistence",
+            executable,
+            "--print",
+            "--output-format",
+            "text",
+            "--system-prompt",
+            system,
+            "--tools",
+            "",
+            "--strict-mcp-config",
+            "--disable-slash-commands",
+            "--setting-sources",
+            "",
+            "--no-session-persistence",
             *chosen,
         ], None
     if provider == "codex-cli":
         output = Path(workdir) / "response.md"
         return [
-            executable, "exec",
-            "--ignore-user-config", "--ignore-rules", "--skip-git-repo-check", "--ephemeral",
-            "--sandbox", "read-only",
-            "-C", workdir,
-            "-c", 'forced_login_method="chatgpt"',
-            "-c", "features.shell_tool=false",
-            "-c", 'web_search="disabled"',
-            "-o", str(output),
+            executable,
+            "exec",
+            "--ignore-user-config",
+            "--ignore-rules",
+            "--skip-git-repo-check",
+            "--ephemeral",
+            "--sandbox",
+            "read-only",
+            "-C",
+            workdir,
+            "-c",
+            'forced_login_method="chatgpt"',
+            "-c",
+            "features.shell_tool=false",
+            "-c",
+            'web_search="disabled"',
+            "-o",
+            str(output),
             *chosen,
             "-",
         ], output
@@ -454,17 +493,30 @@ def cli_command(provider, executable, model, system, workdir):
         # No prompt flag: with one, agy ignores stdin. Piped stdin alone
         # already means "answer once and exit".
         return [
-            executable, "--sandbox", "--disable-slash-commands",
-            "--settings", ANTIGRAVITY_SETTINGS,
-            "--output-format", "text",
-            "--print-timeout", f"{CLI_TIMEOUT - 30}s",
+            executable,
+            "--sandbox",
+            "--disable-slash-commands",
+            "--settings",
+            ANTIGRAVITY_SETTINGS,
+            "--output-format",
+            "text",
+            "--print-timeout",
+            f"{CLI_TIMEOUT - 30}s",
             *chosen,
         ], None
     return [
-        executable, "--prompt", "Write the response now.",
-        "--approval-mode", "plan", "--skip-trust",
-        "--extensions", "none", "--allowed-mcp-server-names", "none",
-        "--output-format", "text",
+        executable,
+        "--prompt",
+        "Write the response now.",
+        "--approval-mode",
+        "plan",
+        "--skip-trust",
+        "--extensions",
+        "none",
+        "--allowed-mcp-server-names",
+        "none",
+        "--output-format",
+        "text",
         *chosen,
     ], None
 
@@ -490,11 +542,17 @@ def cli_llm(provider, model):
             # Only Claude's CLI takes a system prompt of its own.
             stdin = human if provider == "claude-cli" else f"{system}\n\n---\n\n{human}"
             error = ""
-            for attempt in range(2):
+            for _attempt in range(2):
                 try:
                     done = subprocess.run(
-                        command, input=stdin, text=True, capture_output=True,
-                        timeout=CLI_TIMEOUT, env=env, cwd=workdir, check=False,
+                        command,
+                        input=stdin,
+                        text=True,
+                        capture_output=True,
+                        timeout=CLI_TIMEOUT,
+                        env=env,
+                        cwd=workdir,
+                        check=False,
                     )
                 except subprocess.TimeoutExpired:
                     error = f"{tool} gave no answer in {CLI_TIMEOUT} s."
@@ -534,6 +592,7 @@ def cli_logged_in(provider):
     try:
         done = subprocess.run([executable, *status], capture_output=True, text=True, timeout=20, check=False)
     except (OSError, subprocess.TimeoutExpired):
+        logger.debug("Couldn't check the %s login", provider, exc_info=True)
         return None
     text = (done.stdout + done.stderr).lower()
     if "not logged in" in text or '"loggedin": false' in text:
@@ -571,10 +630,12 @@ def build_chain(genre, human_file, llm, language=DEFAULT_LANGUAGE):
     """The chain takes the prompt's own variables plus `language` (a name, e.g. "Russian").
     `llm` comes from make_llm."""
     rule = "" if language == DEFAULT_LANGUAGE else LANGUAGE_RULE
-    prompt = ChatPromptTemplate.from_messages([
-        ("system", load_prompt(genre, "system.md") + rule),
-        ("human", load_prompt(genre, human_file) + rule),
-    ])
+    prompt = ChatPromptTemplate.from_messages(
+        [
+            ("system", load_prompt(genre, "system.md") + rule),
+            ("human", load_prompt(genre, human_file) + rule),
+        ]
+    )
     # partial() rather than an invoke() argument: prompt folders written
     # before languages existed don't mention {language} at all.
     prompt = prompt.partial(language=language_name(language))
@@ -594,6 +655,7 @@ def clean_output(text):
 
 
 # ---------- book handling ----------
+
 
 @st.cache_data(show_spinner="Reading the book…")
 def load_book(file_bytes, filetype="pdf"):
@@ -649,26 +711,25 @@ def get_chapters(toc, pages, reflowable=False):
         chapters = []
         for start in range(1, page_count + 1, FALLBACK_SECTION_PAGES):
             end = min(start + FALLBACK_SECTION_PAGES, page_count + 1)
-            text = "\n\n".join(pages[start - 1:end - 1])
+            text = "\n\n".join(pages[start - 1 : end - 1])
             chapters.append(Chapter(f"Pages {start}–{end - 1}", start, end, text))
         return chapters, "pages"
 
     # Each boundary is (page, character offset within that page).
-    marks = [
-        (page, find_title(pages[page - 1], title) if reflowable else 0)
-        for title, page in top
-    ] + [(page_count + 1, 0)]
+    marks = [(page, find_title(pages[page - 1], title) if reflowable else 0) for title, page in top] + [
+        (page_count + 1, 0)
+    ]
     separator = "" if reflowable else "\n\n"
 
     chapters = []
-    for (title, _), start, end in zip(top, marks, marks[1:]):
+    for (title, _), start, end in zip(top, marks, marks[1:], strict=False):  # marks[1:] is one shorter
         if end <= start or not reflowable:
             end = (max(end[0], start[0] + 1), 0)
         (p1, o1), (p2, o2) = start, end
         if p1 == p2:
             parts = [pages[p1 - 1][o1:o2]]
         else:
-            parts = [pages[p1 - 1][o1:], *pages[p1:p2 - 1]]
+            parts = [pages[p1 - 1][o1:], *pages[p1 : p2 - 1]]
             if o2:
                 parts.append(pages[p2 - 1][:o2])
         chapters.append(Chapter(title, p1, p2 + 1 if o2 else p2, separator.join(parts)))
@@ -689,30 +750,32 @@ def prepare_chapter_chunks(text, whole_limit=WHOLE_CHAPTER_TOKEN_LIMIT):
 
 # ---------- summarization ----------
 
+
 def summarize_chunk(title, text, index, count, genre, llm, language=DEFAULT_LANGUAGE):
-    response = build_chain(genre, "chunk.md", llm, language).invoke({
-        "title": title,
-        "chunk_index": index,
-        "chunk_count": count,
-        "text": text,
-    })
+    response = build_chain(genre, "chunk.md", llm, language).invoke(
+        {
+            "title": title,
+            "chunk_index": index,
+            "chunk_count": count,
+            "text": text,
+        }
+    )
     return clean_output(response)
 
 
 def combine_summaries(title, notes, genre, llm, language=DEFAULT_LANGUAGE):
     count = len(notes)
-    summaries = "\n\n".join(
-        f"### Notes from chunk {i} of {count}\n\n{note}" for i, note in enumerate(notes, start=1)
+    summaries = "\n\n".join(f"### Notes from chunk {i} of {count}\n\n{note}" for i, note in enumerate(notes, start=1))
+    response = build_chain(genre, "chapter.md", llm, language).invoke(
+        {
+            "title": title,
+            "summaries": summaries,
+        }
     )
-    response = build_chain(genre, "chapter.md", llm, language).invoke({
-        "title": title,
-        "summaries": summaries,
-    })
     return clean_output(response)
 
 
-def summarize_chapter(chapter, genre, llm, on_step,
-                      whole_limit=WHOLE_CHAPTER_TOKEN_LIMIT, language=DEFAULT_LANGUAGE):
+def summarize_chapter(chapter, genre, llm, on_step, whole_limit=WHOLE_CHAPTER_TOKEN_LIMIT, language=DEFAULT_LANGUAGE):
     """Map over the chapter's chunks, then reduce the notes into one summary.
 
     on_step(message) is called before every model call.
@@ -816,6 +879,7 @@ def model_label(provider, model):
 
 # ---------- vocabulary cards ----------
 
+
 @st.cache_resource(show_spinner="Loading the English language model…")
 def load_nlp():
     import lemminflect  # noqa: F401  (adds token._.lemma() to spaCy)
@@ -883,20 +947,22 @@ def find_vocabulary(chapter_stats, zipf_max=VOCAB_ZIPF_MAX, min_count=1):
     words = []
     for lemma, uses in totals.items():
         zipf, quote, form = info[lemma]
-        if (uses - proper[lemma] < min_count or proper[lemma] * 2 >= uses
-                or not VOCAB_ZIPF_MIN <= zipf <= zipf_max):
+        if uses - proper[lemma] < min_count or proper[lemma] * 2 >= uses or not VOCAB_ZIPF_MIN <= zipf <= zipf_max:
             continue
-        words.append({"word": lemma, "count": uses - proper[lemma], "zipf": zipf,
-                      "quote": quote, "form": form or lemma})
+        words.append(
+            {"word": lemma, "count": uses - proper[lemma], "zipf": zipf, "quote": quote, "form": form or lemma}
+        )
     words.sort(key=lambda w: (-w["count"], w["zipf"]))
     return words
 
 
 def vocabulary_chain(llm, language):
-    prompt = ChatPromptTemplate.from_messages([
-        ("system", load_prompt(VOCAB_PROMPTS, "system.md")),
-        ("human", load_prompt(VOCAB_PROMPTS, "cards.md")),
-    ]).partial(language=language_name(language))
+    prompt = ChatPromptTemplate.from_messages(
+        [
+            ("system", load_prompt(VOCAB_PROMPTS, "system.md")),
+            ("human", load_prompt(VOCAB_PROMPTS, "cards.md")),
+        ]
+    ).partial(language=language_name(language))
     return prompt | llm | PARSER
 
 
@@ -907,7 +973,7 @@ def parse_word_cards(text):
     text = clean_output(text)
     start, end = text.find("["), text.rfind("]")
     try:
-        items = json.loads(text[start:end + 1]) if 0 <= start < end else None
+        items = json.loads(text[start : end + 1]) if 0 <= start < end else None
     except json.JSONDecodeError:
         items = None
     if not isinstance(items, list):
@@ -916,7 +982,7 @@ def parse_word_cards(text):
             try:
                 items.append(json.loads(match.group()))
             except json.JSONDecodeError:
-                pass
+                logger.debug("Skipping a malformed word card: %.200s", match.group())
     cards = {}
     for item in items:
         if isinstance(item, dict):
@@ -930,8 +996,7 @@ def write_word_cards(words, book_title, language, llm):
     """One model call for a batch of words; returns {word: fields} for the
     words the answer covers."""
     lines = "\n".join(
-        f"{i}. {w['word']}" + (f' — "{w["quote"]}"' if w["quote"] else "")
-        for i, w in enumerate(words, start=1)
+        f"{i}. {w['word']}" + (f' — "{w["quote"]}"' if w["quote"] else "") for i, w in enumerate(words, start=1)
     )
     response = vocabulary_chain(llm, language).invoke({"title": book_title, "count": len(words), "words": lines})
     return parse_word_cards(response)
@@ -973,6 +1038,7 @@ def save_vocabulary(vocab):
 
 
 # ---------- UI ----------
+
 
 def sidebar_settings():
     with st.sidebar:
@@ -1129,6 +1195,7 @@ def cloud_model_settings(provider):
             with st.spinner("Checking the key…"):
                 cache[cache_id] = list_cloud_models(provider, api_key)
         except Exception as exc:
+            logger.warning("%s rejected the key: %s", name, redact(str(exc), api_key)[:300])
             st.error(f"{name} didn't accept this key: {redact(str(exc), api_key)[:300]}")
             return None, api_key
     models = cache[cache_id]
@@ -1173,7 +1240,7 @@ def chapter_picker(chapters, file_id, whole_limit):
             "Tokens (est.)": st.column_config.NumberColumn(format="localized"),
         },
     )
-    return [c for c, row in zip(chapters, edited) if row["Include"]]
+    return [c for c, row in zip(chapters, edited, strict=True) if row["Include"]]
 
 
 def run_summaries(selected, book_title, genre, language, provider, model, api_key, think, file_id):
@@ -1208,6 +1275,7 @@ def run_summaries(selected, book_title, genre, language, provider, model, api_ke
         llm = make_llm(provider, model, api_key, think, context_size(selected, model, provider))
     except Exception as exc:
         run["error"] = f"Couldn't set up the model: {redact(str(exc), api_key)}"
+        logger.error(run["error"])
         st.rerun()
 
     for number, (chapter, steps) in enumerate(plans, start=1):
@@ -1231,6 +1299,7 @@ def run_summaries(selected, book_title, genre, language, provider, model, api_ke
             summary = summarize_chapter(chapter, genre, llm, on_step, whole_limit, language)
         except Exception as exc:
             run["error"] = f"Stopped at “{chapter.title}”: {redact(str(exc), api_key)}"
+            logger.error(run["error"])
             if provider == LOCAL and "memory" in str(exc).lower():
                 run["error"] += (
                     "\n\nThe computer ran out of memory for this model. Pick a smaller "
@@ -1243,8 +1312,8 @@ def run_summaries(selected, book_title, genre, language, provider, model, api_ke
         run["seconds"] = perf_counter() - started
         try:
             run["saved_to"] = str(save_run(run))
-        except OSError:
-            pass  # the download buttons still work
+        except OSError:  # the download buttons still work
+            logger.warning("Couldn't save the summaries to %s", RESULTS_DIR, exc_info=True)
         with live.expander(f"{chapter.title} · {format_duration(entry['seconds'])}"):
             st.markdown(entry["summary"])
 
@@ -1362,13 +1431,19 @@ def vocabulary_section(selected, book_title, settings, file_id):
     rare, seen, target = st.columns(3)
     zipf_max = rare.slider(
         "Skip words more common than",
-        min_value=2.0, max_value=5.5, value=VOCAB_ZIPF_MAX, step=0.25,
+        min_value=2.0,
+        max_value=5.5,
+        value=VOCAB_ZIPF_MAX,
+        step=0.25,
         help="Word frequency on the Zipf scale: about 5 for everyday words (*water, think*), 4 for "
         "familiar ones (*journey*), 3 for less common ones (*obstinate*), 2 and below for rare "
         "ones. Lower it to keep only rarer words.",
     )
     min_count = seen.number_input(
-        "Used in the book at least", min_value=1, max_value=100, value=1,
+        "Used in the book at least",
+        min_value=1,
+        max_value=100,
+        value=1,
         help="How many times a word must appear in the ticked chapters.",
     )
     codes = list(LANGUAGES)
@@ -1377,15 +1452,20 @@ def vocabulary_section(selected, book_title, settings, file_id):
         codes,
         index=codes.index(summary_language if summary_language != DEFAULT_LANGUAGE else "ru"),
         format_func=lambda code: "English (synonyms)" if code == "en" else LANGUAGES[code][0],
-        help="Each card gets the word's translation into this language; with English, "
-        "simple synonyms instead.",
+        help="Each card gets the word's translation into this language; with English, simple synonyms instead.",
     )
 
     if not selected:
         st.info("Tick at least one chapter above.")
     else:
-        vocabulary_picker(chapter_words(selected, zipf_max, min_count), selected, book_title,
-                          (zipf_max, min_count, language), settings, file_id)
+        vocabulary_picker(
+            chapter_words(selected, zipf_max, min_count),
+            selected,
+            book_title,
+            (zipf_max, min_count, language),
+            settings,
+            file_id,
+        )
 
     vocab = st.session_state.get("vocab_run")
     if vocab and vocab["file_id"] == file_id:
@@ -1414,18 +1494,26 @@ def vocabulary_picker(words, selected, book_title, options, settings, file_id):
     else:
         how_many = count_col.number_input(
             "Cards to make",
-            min_value=1, max_value=len(words), value=min(VOCAB_DEFAULT_COUNT, len(words)),
+            min_value=1,
+            max_value=len(words),
+            value=min(VOCAB_DEFAULT_COUNT, len(words)),
             help="Ticks this many words from the top of the list, the ones the book uses most. "
             "Tick or untick words by hand afterwards.",
         )
     # A new key when the list or the count changes, so the ticks start over.
-    list_id = hashlib.sha1(
-        repr((tuple(c.title for c in selected), zipf_max, min_count, how_many)).encode()
+    list_id = hashlib.sha1(  # a widget key, not security
+        repr((tuple(c.title for c in selected), zipf_max, min_count, how_many)).encode(),
+        usedforsecurity=False,
     ).hexdigest()[:12]
     edited = st.data_editor(
         [
-            {"Card": i < how_many, "Word": w["word"], "In book": w["count"],
-             "Zipf": round(w["zipf"], 1), "Sentence in the book": w["quote"]}
+            {
+                "Card": i < how_many,
+                "Word": w["word"],
+                "In book": w["count"],
+                "Zipf": round(w["zipf"], 1),
+                "Sentence in the book": w["quote"],
+            }
             for i, w in enumerate(words)
         ],
         key=f"words-{file_id}-{list_id}",
@@ -1442,7 +1530,7 @@ def vocabulary_picker(words, selected, book_title, options, settings, file_id):
             "Sentence in the book": st.column_config.TextColumn(width="large"),
         },
     )
-    chosen = [w for w, row in zip(words, edited) if row["Card"]]
+    chosen = [w for w, row in zip(words, edited, strict=True) if row["Card"]]
 
     calls = math.ceil(len(chosen) / VOCAB_BATCH)
     if provider == LOCAL:
@@ -1480,7 +1568,7 @@ def run_vocabulary(words, book_title, language, provider, model, api_key, think,
     # Stored up front and filled in place, like a summary run.
     st.session_state["vocab_run"] = vocab
 
-    batches = [words[i:i + VOCAB_BATCH] for i in range(0, len(words), VOCAB_BATCH)]
+    batches = [words[i : i + VOCAB_BATCH] for i in range(0, len(words), VOCAB_BATCH)]
     progress = st.progress(0.0, text="Starting…")
     st.caption("Use **Stop** in the top-right corner to cancel. Finished cards are kept.")
     started = perf_counter()
@@ -1489,6 +1577,7 @@ def run_vocabulary(words, book_title, language, provider, model, api_key, think,
         llm = make_llm(provider, model, api_key, think, num_ctx)
     except Exception as exc:
         vocab["error"] = f"Couldn't set up the model: {redact(str(exc), api_key)}"
+        logger.error(vocab["error"])
         st.rerun()
 
     for number, batch in enumerate(batches, start=1):
@@ -1503,6 +1592,7 @@ def run_vocabulary(words, book_title, language, provider, model, api_key, think,
                 written |= write_word_cards(left_out, book_title, language, llm)
         except Exception as exc:
             vocab["error"] = f"Stopped at batch {number} (“{batch[0]['word']}”): {redact(str(exc), api_key)}"
+            logger.error(vocab["error"])
             break
         for w in batch:
             fields = written.get(w["word"])
@@ -1513,8 +1603,8 @@ def run_vocabulary(words, book_title, language, provider, model, api_key, think,
         vocab["seconds"] = perf_counter() - started
         try:
             vocab["saved_to"] = str(save_vocabulary(vocab))
-        except OSError:
-            pass  # the download button still works
+        except OSError:  # the download button still works
+            logger.warning("Couldn't save the word cards to %s", RESULTS_DIR, exc_info=True)
 
     vocab["seconds"] = perf_counter() - started
     st.rerun()
@@ -1556,8 +1646,12 @@ def show_vocabulary(vocab):
 
     st.dataframe(
         [
-            {"Word": c["word"], "Translation": c["translation"], "Definition": c["definition"],
-             "Formed from": c["formed_from"]}
+            {
+                "Word": c["word"],
+                "Translation": c["translation"],
+                "Definition": c["definition"],
+                "Formed from": c["formed_from"],
+            }
             for c in cards
         ],
         hide_index=True,
@@ -1565,7 +1659,22 @@ def show_vocabulary(vocab):
     )
 
 
+def setup_logging():
+    """Log this app's messages to the terminal running Streamlit.
+
+    LOG_LEVEL (DEBUG, INFO, WARNING…) in the environment or .env sets how much.
+    """
+    if logger.handlers:  # Streamlit re-runs the script on every interaction
+        return
+    handler = logging.StreamHandler()
+    handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
+    logger.addHandler(handler)
+    logger.setLevel(os.environ.get("LOG_LEVEL", "INFO").upper())
+    logger.propagate = False
+
+
 def main():
+    setup_logging()
     st.set_page_config(page_title="Book Summarizer", page_icon="📚", layout="centered")
     st.title("Book Summarizer")
     st.caption("Chapter-by-chapter summaries of a book, written by a local Ollama model or a hosted one.")
@@ -1579,10 +1688,11 @@ def main():
         return
 
     file_bytes = pdf.getvalue()
-    file_id = hashlib.sha1(file_bytes).hexdigest()[:16]
+    file_id = hashlib.sha1(file_bytes, usedforsecurity=False).hexdigest()[:16]
     try:
         book = load_book(file_bytes, Path(pdf.name).suffix.lower().lstrip("."))
     except Exception as exc:
+        logger.warning("Couldn't read %s", pdf.name, exc_info=True)
         st.error(f"Couldn't read this file: {exc}")
         return
 
@@ -1591,15 +1701,21 @@ def main():
         st.error("This book has no pages to summarize.")
         return
 
-    book_title = st.text_input(
-        "Book title",
-        value=book["title"].strip() or Path(pdf.name).stem,
-        key=f"title-{file_id}",
-        help="Used as the heading and the file name of the downloaded summary.",
-    ).strip() or Path(pdf.name).stem
+    book_title = (
+        st.text_input(
+            "Book title",
+            value=book["title"].strip() or Path(pdf.name).stem,
+            key=f"title-{file_id}",
+            help="Used as the heading and the file name of the downloaded summary.",
+        ).strip()
+        or Path(pdf.name).stem
+    )
 
     if source == "toc":
-        st.caption("No entries titled “Chapter…” in the table of contents, so all top-level entries are listed. Untick front and back matter.")
+        st.caption(
+            "No entries titled “Chapter…” in the table of contents, so all top-level entries are listed. "
+            "Untick front and back matter."
+        )
     elif source == "pages":
         st.caption(f"This book has no table of contents, so it is split into {FALLBACK_SECTION_PAGES}-page sections.")
 
@@ -1610,7 +1726,8 @@ def main():
     # of the ticked chapters, which is not worth doing unless asked for.
     summaries, vocabulary = st.tabs(
         [":material/auto_stories: Summaries", ":material/style: Vocabulary cards"],
-        key="mode", on_change="rerun",
+        key="mode",
+        on_change="rerun",
     )
     if summaries.open:
         with summaries:

@@ -1,4 +1,5 @@
 """Smoke tests of the whole Streamlit page with Streamlit's own test runner."""
+
 import sys
 from pathlib import Path
 from types import SimpleNamespace

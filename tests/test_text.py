@@ -1,4 +1,5 @@
 """Small text helpers: model output cleanup, file names, redaction, Markdown."""
+
 import csv
 import io
 
@@ -73,7 +74,7 @@ def _run(**extra):
         "chapters": [
             {"title": "One", "summary": "First **summary** with $x^2$."},
             {"title": "Skipped", "summary": ""},
-            {"title": "Two", "summary": "Second; with \"quotes\"."},
+            {"title": "Two", "summary": 'Second; with "quotes".'},
         ],
     }
     run.update(extra)

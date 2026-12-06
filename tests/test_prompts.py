@@ -1,5 +1,6 @@
 """Every prompt folder must fill in cleanly for every language: a stray
 brace in a prompt file breaks ChatPromptTemplate at run time."""
+
 import pytest
 from langchain_core.runnables import RunnableLambda
 

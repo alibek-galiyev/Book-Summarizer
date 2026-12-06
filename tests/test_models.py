@@ -1,4 +1,5 @@
 """Local model discovery and context-window sizing, with Ollama faked."""
+
 from types import SimpleNamespace
 
 import pytest
@@ -64,7 +65,9 @@ def test_memory_gb_is_none_off_mac(monkeypatch):
     assert bs.memory_gb("m") is None
 
 
-@pytest.mark.parametrize(("memory", "fits"), [(None, None), ((18.0, 13.0), 40960), ((10.0, 13.0), 0), ((14.1, 13.0), 8192)])
+@pytest.mark.parametrize(
+    ("memory", "fits"), [(None, None), ((18.0, 13.0), 40960), ((10.0, 13.0), 0), ((14.1, 13.0), 8192)]
+)
 def test_context_that_fits(monkeypatch, memory, fits):
     monkeypatch.setattr(bs, "memory_gb", lambda m: memory)
     assert bs.context_that_fits("m") == fits
